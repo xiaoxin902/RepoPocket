@@ -393,7 +393,6 @@ struct BrowserView: View {
     private var canWrite: Bool { metadataFresh && RepositoryWriteRules.canWrite(push: repositoryInfo?.permissions?.push, sessionMatches: api.isCurrentSession) }
     @State private var metadataFresh = false
     @StateObject private var metadata = PathCommitMetadataState()
-    @State private var openedPathCommit: PathCommitMetadata?
     @State private var loadID: UUID?
     @State private var contentBranch = ""
     @State private var updatedAt: Date?
@@ -529,7 +528,8 @@ struct BrowserView: View {
                         .contextMenu {
                             Button { copyFeedback.copy(url: RepositoryLinkRules.contentURL(repo, branch: activeBranch, path: e.path, folder: true), title: "文件夹链接已复制") } label: { Label("复制文件夹链接", systemImage: "doc.on.doc") }
                         }
-                        PathCommitMetadataLink(path: e.path, commit: metadata.commits[e.path]) { openedPathCommit = $0 }
+                        PathCommitMetadataLink(path: e.path, commit: metadata.commits[e.path]) { _ in }
+                            .disabled(true)
                     }
                 } else if e.type == "file" {
                     HStack(spacing: 8) {
@@ -548,7 +548,8 @@ struct BrowserView: View {
                                 .accessibilityLabel(e.name)
                                 .accessibilityIdentifier("repository-entry-" + e.path)
                         }
-                        PathCommitMetadataLink(path: e.path, commit: metadata.commits[e.path]) { openedPathCommit = $0 }
+                        PathCommitMetadataLink(path: e.path, commit: metadata.commits[e.path]) { _ in }
+                            .disabled(true)
                     }
                     .contextMenu {
                         Button { copyFeedback.copy(url: RepositoryLinkRules.contentURL(repo, branch: activeBranch, path: e.path), title: "文件链接已复制") } label: { Label("复制文件链接", systemImage: "doc.on.doc") }
@@ -633,11 +634,6 @@ struct BrowserView: View {
                 ], showHistory: { guard !busy, api.isCurrentSession else { return }; showingHistory = true })
         }
         .repositoryForkConfirmation(forkMenu, api: api)
-        .appNavigationDestination(isPresented: Binding(get: { openedPathCommit != nil }, set: { if !$0 { openedPathCommit = nil } })) {
-            if let commit = openedPathCommit {
-                CommitDetailView(api: api, repo: repo, sha: commit.oid)
-            }
-        }
         .appNavigationDestination(isPresented: $showingHistory) {
             HistoryView(api: api, repo: repo, branch: activeBranch)
         }

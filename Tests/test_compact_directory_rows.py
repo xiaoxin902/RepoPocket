@@ -76,7 +76,7 @@ class CompactDirectoryRowsTests(unittest.TestCase):
             self.assertIn(token, sort)
         self.assertNotIn('committedDate', sort)
 
-    def test_time_only_label_preserves_commit_navigation_and_invalid_date_fallback(self):
+    def test_time_display_preserved_but_diagnostic_activation_disabled(self):
         metadata = (ROOT / 'RepoPocket/PathCommitMetadata.swift').read_text(encoding='utf-8')
         link = metadata.split('struct PathCommitMetadataLink:', 1)[1]
         self.assertIn('if let commit', link)
@@ -91,11 +91,10 @@ class CompactDirectoryRowsTests(unittest.TestCase):
         self.assertIn('.contentShape(Rectangle())', link)
         self.assertNotIn('navigationDestination', link, 'Destination registration must stay outside the lazy List')
         browser = (ROOT / 'RepoPocket/RepoPocketApp.swift').read_text(encoding='utf-8').split('struct BrowserView:', 1)[1].split('struct FileView:', 1)[0]
-        self.assertEqual(directory_rows().count('{ openedPathCommit = $0 }'), 2)
-        route = browser.split('.appNavigationDestination(isPresented: Binding(get: { openedPathCommit != nil }', 1)[1].split('.appNavigationDestination', 1)[0]
-        self.assertIn('if !$0 { openedPathCommit = nil }', route)
-        self.assertIn('if let commit = openedPathCommit', route)
-        self.assertIn('CommitDetailView(api: api, repo: repo, sha: commit.oid)', route)
+        # Diagnostic source checks only; not runtime verification.
+        self.assertNotIn('openedPathCommit', browser)
+        self.assertEqual(directory_rows().count('PathCommitMetadataLink(path: e.path, commit: metadata.commits[e.path]) { _ in }\n                            .disabled(true)'), 2)
+        self.assertIn('.appNavigationDestination(isPresented: $showingHistory)', browser)
         self.assertNotIn('.opacity(0)', link)
         self.assertNotIn('.accessibilityHidden(true)', link)
         self.assertIn('.accessibilityLabel(path + " 最近提交：" + commit.messageHeadline)', link)
