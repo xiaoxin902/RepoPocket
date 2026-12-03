@@ -219,6 +219,10 @@ jobs:
         run: python3 Tests/test_copy_link_menu.py
       - name: Test build workflow entry points
         run: python3 Tests/test_build_workflow.py
+      - name: Test navigation freeze diagnostic transformer
+        run: python3 Tests/test_navigation_freeze_diagnostic.py
+      - name: Test navigation freeze diagnostic sync workflow
+        run: python3 Tests/test_navigation_freeze_sync_workflow.py
       - name: Test home search, quoted replies and daily activity coverage
         run: python3 Tests/test_home_community.py
       - name: Test issue deletion permissions and confirmed GraphQL mutation
