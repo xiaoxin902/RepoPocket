@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
   actions: write
 
 concurrency:
@@ -19,16 +19,19 @@ jobs:
     if: github.repository == 'xiaoxin902/RepoPocket' && github.ref == 'refs/heads/main'
     timeout-minutes: 20
     runs-on: ubuntu-latest
+    environment: navigation-freeze-sync
     env:
       UPSTREAM_REPOSITORY: wm0104/RepoPocket
       FORK_REPOSITORY: ${{ github.repository }}
       ALREADY_FIXED: '20'
+      REVIEWED_UPSTREAM: '5978d58275fe589326ebee517619963919b95f59'
     steps:
       - name: Check out fork default branch
         uses: actions/checkout@v4
         with:
           ref: main
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Preserve the transformer outside the checkout
         run: |
@@ -157,6 +160,23 @@ jobs:
             echo "- Result: upstream may be fixed; no diagnostic branch was created"
           } >> "$GITHUB_STEP_SUMMARY"
 
+      - name: Reject unreviewed upstream workflow changes
+        if: steps.contract.outputs.outcome == 'applicable'
+        env:
+          sha: ${{ steps.upstream.outputs.sha }}
+        run: |
+          set -euo pipefail
+          if ! git cat-file -e "${REVIEWED_UPSTREAM}^{commit}" 2>/dev/null; then
+            git fetch --no-tags upstream "$REVIEWED_UPSTREAM"
+          fi
+          reviewed="$(git rev-parse --verify "${REVIEWED_UPSTREAM}:.github/workflows")"
+          candidate="$(git rev-parse --verify "${sha}:.github/workflows")"
+          if [ "$reviewed" != "$candidate" ]; then
+            echo '::error title=Upstream workflows changed::Review the new workflow tree before allowing an App-authenticated push.'
+            echo '- Upstream workflows changed; stopped before pushing.' >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+
       - name: Create and test the diagnostic branch
         if: steps.existing.outputs.exists != 'true' && steps.contract.outputs.outcome == 'applicable'
         env:
@@ -192,9 +212,34 @@ jobs:
           fi
           sed 's/^/ | /' "$RUNNER_TEMP/navigation-freeze-tests.log"
 
+      - name: Verify App configuration
+        if: steps.contract.outputs.outcome == 'applicable'
+        env:
+          APP_ID: ${{ vars.DIAGNOSTIC_APP_ID }}
+          APP_KEY: ${{ secrets.DIAGNOSTIC_APP_PRIVATE_KEY }}
+        run: |
+          if [[ ! "$APP_ID" =~ ^[0-9]+$ || -z "$APP_KEY" ]]; then
+            echo '::error title=GitHub App not configured::Set DIAGNOSTIC_APP_ID and DIAGNOSTIC_APP_PRIVATE_KEY in the navigation-freeze-sync environment.'
+            echo '- GitHub App credentials missing; no branch was pushed.' >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+
+      - name: Mint repository-scoped push token
+        if: steps.contract.outputs.outcome == 'applicable'
+        id: push-token
+        uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349 # v2.2.2
+        with:
+          app-id: ${{ vars.DIAGNOSTIC_APP_ID }}
+          private-key: ${{ secrets.DIAGNOSTIC_APP_PRIVATE_KEY }}
+          owner: xiaoxin902
+          repositories: RepoPocket
+          permission-contents: write
+          permission-workflows: write
+
       - name: Commit and push the new diagnostic branch
         if: steps.existing.outputs.exists != 'true' && steps.contract.outputs.outcome == 'applicable'
         env:
+          APP_PUSH_TOKEN: ${{ steps.push-token.outputs.token }}
           tag: ${{ steps.release.outputs.tag }}
           branch: ${{ steps.release.outputs.branch }}
           sha: ${{ steps.upstream.outputs.sha }}
@@ -215,7 +260,17 @@ jobs:
           if read -r extra; then exit 1; fi
           SH
           chmod +x "$hooks/pre-push"
-          if ! git -c core.hooksPath="$hooks" push origin "HEAD:refs/heads/$branch"; then
+          askpass="$hooks/askpass"
+          cat > "$askpass" <<'SH'
+          #!/bin/sh
+          case "$1" in
+            *Username*) printf '%s\n' x-access-token ;;
+            *Password*) printf '%s\n' "$APP_PUSH_TOKEN" ;;
+            *) exit 1 ;;
+          esac
+          SH
+          chmod +x "$askpass"
+          if ! LC_ALL=C GIT_TERMINAL_PROMPT=0 GIT_ASKPASS="$askpass" git -c credential.helper= -c core.hooksPath="$hooks" push origin "HEAD:refs/heads/$branch"; then
             echo '::error title=Diagnostic push rejected::No overwrite was attempted. Check branch rules and workflow-file write restrictions.'
             echo '- Push rejected; Build IPA was not dispatched. Check branch rules and workflow-file write restrictions.' >> "$GITHUB_STEP_SUMMARY"
             exit 1

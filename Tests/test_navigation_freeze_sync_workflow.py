@@ -15,7 +15,7 @@ class NavigationFreezeSyncWorkflowTests(unittest.TestCase):
         source = self.source
         self.assertIn("  schedule:\n", source)
         self.assertIn("  workflow_dispatch:\n", source)
-        self.assertIn("contents: write", source)
+        self.assertIn("permissions:\n  contents: read\n  actions: write", source)
         self.assertIn("actions: write", source)
         self.assertIn("cancel-in-progress: false", source)
         self.assertNotIn("pull_request:", source)
@@ -63,6 +63,16 @@ class NavigationFreezeSyncWorkflowTests(unittest.TestCase):
         self.assertIn(f"steps.upstream.outputs.sha == '{sha}'", dispatch)
         self.assertNotIn('/dispatches', hold)
 
+    def test_app_token_is_only_used_after_workflow_tree_and_static_checks(self):
+        source = self.source
+        for marker in ('persist-credentials: false', 'environment: navigation-freeze-sync',
+                       'permission-contents: write', 'permission-workflows: write',
+                       'APP_PUSH_TOKEN: ${{ steps.push-token.outputs.token }}', 'GIT_ASKPASS='):
+            self.assertIn(marker, source)
+        self.assertLess(source.index('[ "$reviewed" != "$candidate" ]'), source.index('docker run'))
+        self.assertLess(source.index('docker run'), source.index('id: push-token'))
+        self.assertNotIn('APP_PUSH_TOKEN', source.split('      - name: Dispatch Build IPA', 1)[1])
+
     def test_yaml_parses_when_pyyaml_is_available(self):
         try:
             import yaml
@@ -71,7 +81,7 @@ class NavigationFreezeSyncWorkflowTests(unittest.TestCase):
         parsed = yaml.load(self.source, Loader=yaml.BaseLoader)
         self.assertIsInstance(parsed, dict)
         self.assertEqual(set(parsed["on"]), {"schedule", "workflow_dispatch"})
-        self.assertEqual(parsed["permissions"], {"contents": "write", "actions": "write"})
+        self.assertEqual(parsed["permissions"], {"contents": "read", "actions": "write"})
         self.assertIn("sync", parsed["jobs"])
 
 
