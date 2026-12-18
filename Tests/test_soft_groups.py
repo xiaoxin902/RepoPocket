@@ -737,6 +737,25 @@ for file in ['RepoPocketApp.swift', 'DesktopViews.swift', 'ReleaseManagementUI.s
             assert 'self.removedReleaseIDs = []' in changed
             assert 'self.api.managedLatestID(self.repo, refresh: true); try self.check()' in changed
             continue
+        if file == 'ReleaseManagementUI.swift' and signature == 'func detail(_ id: Int)':
+            # Invalidate the translation source before any access check, but
+            # keep the original access and reload sequence byte-exact.
+            changed = current[signature].replace(
+                'run {\n            self.translationReleaseID = nil\n            try await self.access(); try await self.reload(id)\n        }',
+                'run { try await self.access(); try await self.reload(id) }', 1)
+            assert changed != current[signature] and changed == body, (file, signature)
+            continue
+        if file == 'ReleaseManagementUI.swift' and signature == 'func reload(_ id: Int) async throws':
+            # Require the marker to clear before fetching and to bind to the
+            # fresh release only after the existing session check and assignment.
+            changed = current[signature]
+            start = '{\n        translationReleaseID = nil\n        let r ='
+            publish = 'release = r; assets = []; assetPage = 1\n        translationReleaseID = r.id\n'
+            assert changed.startswith(start) and changed.count(publish) == 1, (file, signature)
+            changed = changed.replace(start, '{\n        let r =', 1).replace(
+                publish, 'release = r; assets = []; assetPage = 1\n', 1)
+            assert changed == body, (file, signature)
+            continue
         if file == 'ReleaseManagementUI.swift' and signature == 'func download(_ asset: Asset)':
             body = current.get(signature, '')
             assert 'self.downloader.download(' in body
