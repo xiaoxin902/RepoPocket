@@ -123,6 +123,25 @@ precondition(logs.steps[64]!.limited && logs.steps.count == 4)
 precondition(!logs.steps[65]!.limited && logs.steps[65]!.text.utf8.count > 2*1024*1024)
 precondition(logs.steps[65]!.text.hasSuffix("##[error]specific tail failure\\n"))
 precondition(logs.steps[65]!.text.components(separatedBy: "\\n").count == 40002)
+let downloaded = try WorkflowLogArchiveRules.downloadedEntries(logFile)
+precondition(downloaded.count == 5)
+let firstFailed = downloaded.first { $0.path == "build/63_Test failed.txt" }!
+let otherFailed = downloaded.first { $0.path == "other/63_Test failed.txt" }!
+let preview = try WorkflowLogArchiveRules.readDownloadedEntry(logFile, selection: firstFailed)
+let otherPreview = try WorkflowLogArchiveRules.readDownloadedEntry(logFile, selection: otherFailed)
+precondition(preview == logs.steps[63]!.text && otherPreview == "wrong job\\n")
+do {
+ _ = try WorkflowLogArchiveRules.readDownloadedEntry(logFile, selection: downloaded.first { $0.path == "build/65_Long failed.txt" }!)
+ preconditionFailure("oversized download preview accepted")
+} catch {}
+do {
+ _ = try WorkflowLogArchiveRules.readDownloadedEntry(logFile, selection: DownloadedLogEntry(id: firstFailed.id, path: otherFailed.path))
+ preconditionFailure("mismatched download entry accepted")
+} catch {}
+do {
+ _ = try WorkflowLogArchiveRules.downloadedEntries(base.appendingPathComponent("job.log"))
+ preconditionFailure("non-ZIP download accepted")
+} catch {}
 let jobLog = try WorkflowLogArchiveRules.readJob(base.appendingPathComponent("job.log"))
 precondition(jobLog.utf8.count > 2*1024*1024)
 precondition(jobLog.hasSuffix("\\u{1B}[31m##[error]job tail failure\\u{1B}[0m\\r\\n"))

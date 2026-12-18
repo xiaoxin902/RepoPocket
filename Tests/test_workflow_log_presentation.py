@@ -67,6 +67,26 @@ class WorkflowLogPresentationTests(unittest.TestCase):
         for token in ['16*1024*1024+1', "count == 40002", 'readJob(', 'job-invalid.log', 'job-oversized.log']:
             self.assertIn(token, zip_test)
 
+    def test_download_routes_use_latest_completed_attempt_and_share_only_saved_zip(self):
+        github = (ROOT / 'RepoPocket/GitHub.swift').read_text(encoding='utf-8')
+        endpoint = github.split('func downloadLatestWorkflowLogs(', 1)[1].split('func communityRunStepLogs(', 1)[0]
+        for token in ['reloadIgnoringLocalCacheData', 'current.id == run', 'current.run_attempt',
+                      'current.status == "completed"', '/attempts/\\(attempt)/logs', 'WorkflowLogArchiveDownloadPolicy()']:
+            self.assertIn(token, endpoint)
+        run = (ROOT / 'RepoPocket/WorkflowViews.swift').read_text(encoding='utf-8').split('struct WorkflowRunView:', 1)[1]
+        self.assertLess(run.index('SoftGroupRow("download-logs")'), run.index('if canWrite {'))
+        handler = run.split('private func downloadLogs()', 1)[1].split('private var runActionItems', 1)[0]
+        self.assertLess(handler.index('WorkflowLogDownloads.save'), handler.index('logShare = SharedFile'))
+        self.assertIn('guard api.isCurrentSession else { return }', handler.split('let saved =', 1)[1])
+        self.assertIn('.sheet(item: $logShare)', run)
+        settings = (ROOT / 'RepoPocket/RepoPocketApp.swift').read_text(encoding='utf-8')
+        self.assertIn('NavigationLink { WorkflowLogDownloadsView(api: api) }', settings)
+        downloads = (ROOT / 'RepoPocket/WorkflowLogDownloads.swift').read_text(encoding='utf-8')
+        for token in ['.applicationSupportDirectory', 'appendingPathComponent(account',
+                      'square.and.arrow.up', '.buttonStyle(.borderless)', '.sheet(item: $share)',
+                      'ShareSheet(url: item.url)', 'WorkflowLogReader(rawText: text)']:
+            self.assertIn(token, downloads)
+
     def test_job_log_is_bounded_but_no_longer_silently_a_prefix(self):
         github = (ROOT / 'RepoPocket/GitHub.swift').read_text(encoding='utf-8')
         method = github.split('func communityJobLog(', 1)[1].split('\n    }', 1)[0]

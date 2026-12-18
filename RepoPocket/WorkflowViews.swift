@@ -409,6 +409,9 @@ struct WorkflowRunView: View {
     @State private var statusLoading = false
     @State private var statusRequest = UUID()
     @State private var detailsExpanded = false
+    @State private var logDownload: Task<Void, Never>?
+    @State private var logDownloadError = ""
+    @State private var logShare: SharedFile?
     private var displayedRun: WorkflowRun { freshRun ?? run }
     var body: some View {
         List {
@@ -454,6 +457,15 @@ struct WorkflowRunView: View {
                             .font(.caption).foregroundStyle(.secondary)
                             .listRowInsets(EdgeInsets(top: 4, leading: 20, bottom: 4, trailing: 20))
                     }
+                    SoftGroupRow("download-logs") {
+                        Button(action: downloadLogs) {
+                            Label("下载日志", systemImage: "arrow.down.circle")
+                                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).contentShape(Rectangle())
+                        }.buttonStyle(.plain).disabled(logDownload != nil || logShare != nil || !api.isCurrentSession)
+                            .accessibilityIdentifier("workflow-download-logs")
+                    }
+                    if logDownload != nil { SoftGroupRow("downloading-logs") { ProgressView("正在下载日志…") } }
+                    if !logDownloadError.isEmpty { SoftGroupRow("download-logs-error") { Text(logDownloadError).font(.caption).foregroundStyle(.secondary) } }
                     SoftGroupRow("jobs-heading") { Text("任务").font(.subheadline).foregroundStyle(.secondary) }
                     for job in store.items {
                         SoftGroupRow("job-\(job.id)") {
@@ -503,7 +515,11 @@ struct WorkflowRunView: View {
             if !store.loaded { load() }
             let access = try? await api.repository(repo)
             guard !Task.isCancelled, api.isCurrentSession else { return }; canWrite = access?.permissions?.push == true
-        }.onDisappear { store.cancel(); action = nil; confirmationID = nil; actionTask?.cancel(); actionTask = nil }
+        }.onDisappear { store.cancel(); action = nil; confirmationID = nil; actionTask?.cancel(); actionTask = nil; logDownload?.cancel() }
+        .onReceive(NotificationCenter.default.publisher(for: .githubAccountChanged)) { _ in
+            logDownload?.cancel(); logShare = nil; logDownloadError = ""
+        }
+        .sheet(item: $logShare) { item in if api.isCurrentSession { ShareSheet(url: item.url) } }
         .confirmationDialog(action?.operation == .delete ? "永久删除此次运行？" : "确认操作此工作流运行？",
             isPresented: Binding(get: { action != nil }, set: { if !$0 { action = nil } }),
             titleVisibility: .visible, presenting: action) { target in
@@ -517,6 +533,27 @@ struct WorkflowRunView: View {
                 Text("\(target.repo) · #\(target.run.run_number)（ID \(target.run.id)）\n\(target.operation.title)。将消耗该仓库的 Actions 配额。\(target.operation == .rerunFailedJobs ? "重跑范围含 GitHub 判定的依赖任务，不是仅重跑失败步骤；取消或超时不保证存在可重跑的失败任务。" : "将重新运行此次运行的全部任务。")是否可用以 GitHub 校验为准（包括 30 天窗口等限制）。")
             } else {
                 Text("\(target.repo) · #\(target.run.run_number)（ID \(target.run.id)）\n取消会终止当前运行；GitHub 接受请求后仍需等待运行结束。")
+            }
+        }
+    }
+    private func downloadLogs() {
+        guard logDownload == nil, logShare == nil, api.isCurrentSession else { return }
+        logDownloadError = ""
+        let account = api.accountID
+        logDownload = Task { @MainActor in
+            defer { logDownload = nil }
+            do {
+                let file = try await api.downloadLatestWorkflowLogs(repo, run: run.id)
+                defer { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
+                try Task.checkCancellation(); guard api.isCurrentSession else { return }
+                let worker = Task.detached(priority: .utility) { try WorkflowLogDownloads.save(file, account: account) }
+                let saved = try await withTaskCancellationHandler { try await worker.value } onCancel: { worker.cancel() }
+                try Task.checkCancellation(); guard api.isCurrentSession else { return }
+                logShare = SharedFile(url: saved)
+            } catch {
+                if api.isCurrentSession, !Task.isCancelled, !RefreshFailure.isCancellation(error) {
+                    logDownloadError = error.localizedDescription
+                }
             }
         }
     }

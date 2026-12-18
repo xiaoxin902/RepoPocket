@@ -8,8 +8,12 @@ for source in Path(REPO_ROOT, 'RepoPocket').glob('*.swift'):
     s=source.read_text()
     for forbidden in ['willEnterForegroundNotification', 'didBecomeActiveNotification']:
         assert forbidden not in s, source
-    # Visible Git and Actions status views may recheck; never mutate on return.
-    assert ('scenePhase' in s) == (source.name in ('RepoPocketApp.swift', 'WorkflowViews.swift', 'LocalProjectView.swift', 'LocalGitStageView.swift', 'CollaborationViews.swift')), source
+    # Visible Git and Actions may recheck; optional translation only runs in the foreground.
+    assert ('scenePhase' in s) == (source.name in ('RepoPocketApp.swift', 'WorkflowViews.swift', 'LocalProjectView.swift', 'LocalGitStageView.swift', 'CollaborationViews.swift', 'TranslationReader.swift')), source
+    if source.name == 'TranslationReader.swift':
+        assert 'active: scenePhase == .active' in s
+        assert s.index('guard work.active, settings.revision == id.settings, settings.enabled,') < s.index('TranslationService().translate(')
+        assert '.onChange(of: scenePhase)' not in s
     if source.name == 'CollaborationViews.swift':
         status = s.split('struct RepositoryWorkflowStatus:', 1)[1].split('struct CollaborationListView:', 1)[0]
         assert 'guard visible, scenePhase == .active, api.isCurrentSession' in status

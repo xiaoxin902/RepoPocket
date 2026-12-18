@@ -971,6 +971,12 @@ struct SettingsView: View {
                     }
                     }.environment(\.softGroupPresentation, .rows)
                 }
+                QuotaCard(accessibilityID: "settings-downloads-card") {
+                    NavigationLink { WorkflowLogDownloadsView(api: api) } label: {
+                        QuotaNavigationLabel { Label("下载列表", systemImage: "arrow.down.circle") }
+                    }.accessibilityIdentifier("settings-downloads").softGroupedRow(top: true, bottom: true)
+                        .environment(\.softGroupPresentation, .rows)
+                }
                 QuotaCard(accessibilityID: "settings-translation-card") {
                     NavigationLink { TranslationSettingsView() } label: {
                         QuotaNavigationLabel { Label("AI 翻译", systemImage: "character.bubble") }

@@ -58,8 +58,12 @@ class FinalPublishTests(unittest.TestCase):
         for path in ROOT.joinpath('RepoPocket').glob('*.swift'):
             text = path.read_text()
             self.assertNotIn('willEnterForegroundNotification', text)
-            # External local Git edits need a guarded recheck; other workspaces stay inert.
-            self.assertEqual('scenePhase' in text, path.name in ('RepoPocketApp.swift', 'WorkflowViews.swift', 'LocalProjectView.swift', 'LocalGitStageView.swift', 'CollaborationViews.swift'), path.name)
+            # Local Git may recheck external edits; translation uses scene state only to gate its opted-in work.
+            self.assertEqual('scenePhase' in text, path.name in ('RepoPocketApp.swift', 'WorkflowViews.swift', 'LocalProjectView.swift', 'LocalGitStageView.swift', 'CollaborationViews.swift', 'TranslationReader.swift'), path.name)
+            if path.name == 'TranslationReader.swift':
+                self.assertIn('active: scenePhase == .active', text)
+                self.assertLess(text.index('guard work.active'), text.index('TranslationService().translate('))
+                self.assertNotIn('.onChange(of: scenePhase)', text)
             if path.name == 'LocalGitStageView.swift':
                 foreground = text.split('.onChange(of: scenePhase)', 1)[1].split('.refreshable', 1)[0]
                 self.assertIn('if phase == .active, valid, !busy { refresh() }', foreground)

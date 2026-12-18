@@ -63,6 +63,58 @@ enum WorkflowLogArchiveRules {
     }
 }
 
+struct DownloadedLogEntry: Identifiable, Sendable {
+    let id: Int
+    let path: String
+}
+
+extension WorkflowLogArchiveRules {
+    private static func openDownloaded(_ file: URL) throws -> Archive {
+        let values = try file.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey, .isSymbolicLinkKey])
+        guard values.isRegularFile == true, values.isSymbolicLink != true,
+              let size = values.fileSize, size > 0, size <= archiveLimit else {
+            throw AppError(text: "日志归档为空、已失效或超过 32 MiB。")
+        }
+        return try Archive(url: file, accessMode: .read)
+    }
+
+    static func downloadedEntries(_ file: URL) throws -> [DownloadedLogEntry] {
+        let archive = try openDownloaded(file)
+        var entries: [DownloadedLogEntry] = []
+        for (index, entry) in archive.enumerated() {
+            try Task.checkCancellation()
+            guard index < 5000 else { throw AppError(text: "日志归档文件过多。") }
+            guard entry.type == .file, entry.path.lowercased().hasSuffix(".txt") || entry.path.lowercased().hasSuffix(".log") else { continue }
+            entries.append(DownloadedLogEntry(id: index, path: entry.path))
+        }
+        guard !entries.isEmpty else { throw AppError(text: "压缩包不含可查看的日志。") }
+        return entries
+    }
+
+    static func readDownloadedEntry(_ file: URL, selection: DownloadedLogEntry) throws -> String {
+        let archive = try openDownloaded(file)
+        // Bound each preview independently. Never extract archive paths to disk.
+        let limit = 2 * 1024 * 1024
+        for (index, entry) in archive.enumerated() {
+            try Task.checkCancellation()
+            guard index < 5000 else { break }
+            guard index == selection.id else { continue }
+            guard entry.type == .file, entry.path == selection.path else { break }
+            guard entry.uncompressedSize <= UInt64(limit) else {
+                throw AppError(text: "此日志超过 2 MiB 预览上限，可分享原始 ZIP 后查看完整内容。")
+            }
+            var bytes = Data()
+            _ = try archive.extract(entry, bufferSize: 64 * 1024) { chunk in
+                try Task.checkCancellation()
+                guard chunk.count <= limit - bytes.count else { throw AppError(text: "日志超过预览上限。") }
+                bytes.append(chunk)
+            }
+            return String(decoding: bytes, as: UTF8.self)
+        }
+        throw AppError(text: "找不到此日志，请重新打开压缩包。")
+    }
+}
+
 /// Reuse the existing credential-stripping redirect policy, with a log-only budget.
 final class WorkflowLogArchiveDownloadPolicy: NSObject, URLSessionDownloadDelegate {
     private let redirects = WorkflowLogRedirectPolicy()

@@ -1057,6 +1057,38 @@ final class GitHub: ObservableObject {
         guard bytes.count < 8 * 1024 * 1024 else { throw AppError(text: "Star 数据过大") }
         return try JSONDecoder().decode([StarTimestamp].self, from: bytes)
     }
+    func downloadLatestWorkflowLogs(_ repo: String, run: Int) async throws -> URL {
+        try ensureActiveAccount(); try Task.checkCancellation()
+        guard run > 0 else { throw AppError(text: "无效运行编号。") }
+        let endpoint = try Self.repoPath(repo) + "/actions/runs/\(run)"
+        var stateRequest = try request(url(endpoint))
+        stateRequest.cachePolicy = .reloadIgnoringLocalCacheData
+        let (bytes, response) = try await session.data(for: stateRequest, delegate: OfficialUpdateRedirectPolicy())
+        try check(bytes, response, operation: "确认日志运行批次")
+        guard bytes.count <= 8 * 1024 * 1024 else { throw AppError(text: "运行信息过大，请在 GitHub 网页下载。") }
+        let current = try JSONDecoder().decode(WorkflowRun.self, from: bytes)
+        try ensureActiveAccount(); try Task.checkCancellation()
+        guard current.id == run, let attempt = current.run_attempt, attempt > 0 else {
+            throw AppError(text: "无法确认最新运行批次，请刷新后重试。")
+        }
+        guard current.status == "completed" else { throw AppError(text: "请等待最新一次运行结束再下载日志。") }
+        let policy = WorkflowLogArchiveDownloadPolicy()
+        let file: URL
+        do {
+            let prefix = String(repo.replacingOccurrences(of: "/", with: "-").prefix(100))
+            file = try await download(request(url(endpoint + "/attempts/\(attempt)/logs")),
+                name: "\(prefix)-run-\(run)-attempt-\(attempt).zip", redirect: policy)
+        } catch {
+            if policy.exceededBudget { throw AppError(text: "日志归档超过 32 MiB，请在 GitHub 网页下载。") }
+            switch (error as? GitHubAPIError)?.status {
+            case 401?, 403?: throw AppError(text: "无法读取日志，请检查此账号的 Actions 读取权限。")
+            case 404?, 410?: throw AppError(text: "日志不存在、已过期，或当前账号无权读取。")
+            default: throw error
+            }
+        }
+        do { try ensureActiveAccount(); try Task.checkCancellation(); return file }
+        catch { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()); throw error }
+    }
     func communityRunStepLogs(_ repo: String, run: Int, attempt: Int, job: String, steps: Set<Int>) async throws -> WorkflowStepLogs {
         guard run > 0, attempt > 0 else { throw AppError(text: "无效运行编号或运行次数") }
         let policy = WorkflowLogArchiveDownloadPolicy()
