@@ -17,7 +17,9 @@ if [ ! -d "$source" ]; then tar -xzf "$archive" -C "$root/source"; fi
 python3 Scripts/patch_native_git.py "$source/src/libgit2/attr_file.c"
 options=(-DCMAKE_POLICY_VERSION_MINIMUM=3.5)
 if [ "$platform" != macosx ]; then
-  options+=(-DCMAKE_SYSTEM_NAME=iOS -DCMAKE_OSX_DEPLOYMENT_TARGET=15.0 -DCMAKE_OSX_ARCHITECTURES=arm64)
+  arch=arm64
+  if [ "$platform" = iphonesimulator ]; then arch=$(uname -m); fi
+  options+=(-DCMAKE_SYSTEM_NAME=iOS -DCMAKE_OSX_DEPLOYMENT_TARGET=15.0 -DCMAKE_OSX_ARCHITECTURES="$arch")
 fi
 cmake -S "$source" -B "$root/build-$platform" \
   -DCMAKE_POLICY_VERSION_MINIMUM=3.5 -DCMAKE_BUILD_TYPE=MinSizeRel \

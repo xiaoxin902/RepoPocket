@@ -72,7 +72,7 @@ class BuildWorkflowTests(unittest.TestCase):
 
     def test_read_only_permissions_and_apple_runner(self):
         self.assertIn('permissions:\n  contents: read', self.source)
-        self.assertIn('runs-on: macos-15', self.source)
+        self.assertRegex(self.source, r'(?m)^    runs-on: macos-15-intel$')
         self.assertIn('Xcode_16.4.app', self.source)
         self.assertNotIn('contents: write', self.source)
         self.assertNotIn('gh release', self.source)

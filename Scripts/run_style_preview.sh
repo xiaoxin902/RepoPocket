@@ -59,7 +59,7 @@ PY_INBOX_ENTITLEMENTS
     SIGNING_ARGUMENTS=("CODE_SIGN_ENTITLEMENTS=$PWD/preview-build/style-preview.entitlements")
     ;;
 esac
-xcodebuild -project RepoPocket.xcodeproj -scheme RepoPocket -configuration Debug -destination "platform=iOS Simulator,id=$DEVICE" -derivedDataPath preview-build ARCHS=arm64 ONLY_ACTIVE_ARCH=YES "${SIGNING_ARGUMENTS[@]}" build-for-testing 2>&1 | tee style-test-build.log || { tail -100 style-test-build.log; exit 1; }
+xcodebuild -project RepoPocket.xcodeproj -scheme RepoPocket -configuration Debug -destination "platform=iOS Simulator,id=$DEVICE" -derivedDataPath preview-build ARCHS="$(uname -m)" ONLY_ACTIVE_ARCH=YES "${SIGNING_ARGUMENTS[@]}" build-for-testing 2>&1 | tee style-test-build.log || { tail -100 style-test-build.log; exit 1; }
 codesign --verify preview-build/Build/Products/Debug-iphonesimulator/RepoPocket.app
 xcrun simctl install "$DEVICE" preview-build/Build/Products/Debug-iphonesimulator/RepoPocket.app
 APP_CONTAINER=$(xcrun simctl get_app_container "$DEVICE" com.wm0104.RepoPocket data)
@@ -328,7 +328,7 @@ if [ "${RP_STYLE_TEST_SCOPE:-all}" = all ]; then
     *) echo 'Unknown UI test group'; exit 1 ;;
   esac
 fi
-xcodebuild -project RepoPocket.xcodeproj -scheme RepoPocket -configuration Debug -destination "platform=iOS Simulator,id=$DEVICE" -derivedDataPath preview-build -resultBundlePath style-tests.xcresult CODE_SIGNING_ALLOWED=NO ARCHS=arm64 ONLY_ACTIVE_ARCH=YES "${TEST_ARGUMENTS[@]}" test-without-building 2>&1 | tee style-tests.log || {
+xcodebuild -project RepoPocket.xcodeproj -scheme RepoPocket -configuration Debug -destination "platform=iOS Simulator,id=$DEVICE" -derivedDataPath preview-build -resultBundlePath style-tests.xcresult CODE_SIGNING_ALLOWED=NO ARCHS="$(uname -m)" ONLY_ACTIVE_ARCH=YES "${TEST_ARGUMENTS[@]}" test-without-building 2>&1 | tee style-tests.log || {
   # The final test can otherwise hide earlier failures, including their AX hierarchy.
   python3 - style-tests.log <<'PY_FAILED_TESTS'
 from pathlib import Path

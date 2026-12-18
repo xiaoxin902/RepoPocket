@@ -167,7 +167,9 @@ print("PASS: real ZIPFoundation extraction; zip slip, absolute, backslash, symli
  if iphones[0]['state'] != 'Booted': subprocess.run(['xcrun','simctl','boot',udid],check=True)
  subprocess.run(['xcrun','simctl','bootstatus',udid,'-b'],check=True)
  sdk=subprocess.check_output(['xcrun','--sdk','iphonesimulator','--show-sdk-path'],text=True).strip()
- triple='arm64-apple-ios16.0-simulator'
+ arch=subprocess.check_output(['uname','-m'],text=True).strip()
+ assert arch in ('arm64','x86_64'), f'Unsupported simulator architecture: {arch}'
+ triple=f'{arch}-apple-ios16.0-simulator'
  build_args=['swift','build','--package-path',str(root),'--triple',triple,'--sdk',sdk,'-Xlinker','-syslibroot','-Xlinker',sdk]
  subprocess.run(build_args,check=True)
  bin_path=subprocess.check_output(build_args+['--show-bin-path'],text=True).strip()
