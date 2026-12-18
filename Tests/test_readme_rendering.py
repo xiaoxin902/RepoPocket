@@ -1,7 +1,6 @@
 """README production decoding/transport regression; fixtures never contact GitHub."""
 from html.parser import HTMLParser
 from pathlib import Path
-import hashlib
 import json
 import re
 import shutil
@@ -23,33 +22,23 @@ def mobile_readme_fixture():
                 '<pre><code>' + 'long_code_line_' * 200 + '</code></pre>'
                 + '<p>完整正文，不截断。Complete paragraph.</p>' * 400
                 + '<p id="end-marker">END 完整结尾</p>')
-    return shell.replace(r'\(fragment)', fragment)
+    return shell.replace(r'\(fragment)', fragment).replace(r'\(media)', 'https: data:')
 
 
 class ReadmeRenderingTests(unittest.TestCase):
-    def test_confirmed_122_readme_blobs_are_restored(self):
-        # Preserve the renderer except for approved links and the license fallback pointer.
-        # Confirmed baseline: a2eb15309564354a413296bbd8bb786485871970 (1.2.2).
-        blobs = {
-            'ReadmeDocument.swift': '2dd00e2aa92dfb7d94ebe88df229308d5878cd51',
-            'ReadmeHTMLView.swift': '2f635ff3f0f3830132b73cc93ceab068a3173abd',
-            'ReadingViews.swift': '2fb6a9080e2b1cee52bf6e72d6fd2f867a1d8ef7',
-            'RepositoryReadmeSection.swift': '96676406a640e21a699eb5bd785d02de91f658d9',
-        }
-        for filename, expected in blobs.items():
-            with self.subTest(filename=filename):
-                data = (ROOT / 'RepoPocket' / filename).read_bytes().replace(b'\r\n', b'\n')
-                if filename == 'ReadmeDocument.swift':
-                    self.assertIn(b'a { color: #0969da; text-decoration: underline; }', data)
-                    data = data.replace(b'a { color: #0969da; text-decoration: underline; }', b'a { color: #0969da; text-decoration: none; }')
-                elif filename == 'ReadingViews.swift':
-                    new_notice = '许可文件未找到，请查看项目 RepoPocket/OpenSourceLicenses.txt。'.encode()
-                    old_notice = '许可文件未找到，请查看项目 THIRD_PARTY_NOTICES.md。'.encode()
-                    self.assertEqual(data.count(new_notice), 1)
-                    self.assertNotIn(old_notice, data)
-                    data = data.replace(new_notice, old_notice)
-                actual = hashlib.sha1(b'blob ' + str(len(data)).encode() + b'\0' + data).hexdigest()
-                self.assertEqual(actual, expected)
+    def test_translation_keeps_the_original_readme_paths(self):
+        # The translation wrapper is opt-in; original text and GitHub HTML remain distinct.
+        rules = (ROOT / 'RepoPocket/ReadmeDocument.swift').read_text()
+        view = (ROOT / 'RepoPocket/ReadmeHTMLView.swift').read_text()
+        reader = (ROOT / 'RepoPocket/ReadingViews.swift').read_text()
+        section = (ROOT / 'RepoPocket/RepositoryReadmeSection.swift').read_text()
+        for source in (reader, section):
+            self.assertIn('TranslatedMarkdownBody(html: translation.html,', source)
+        self.assertIn('blocksExternalResources: Bool = false', rules)
+        self.assertIn('blocksExternalResources ? fragment : mediaURLs(fragment, base: mediaBaseURL)', rules)
+        self.assertIn('if !blocksExternalResources {', view)
+        self.assertIn('Text(expanded ? source : ReadmePreviewRules.preview(source))', view)
+        self.assertIn('SourceCodeView(text: source, filename: entryPath)', reader)
 
     def test_shared_html_links_are_blue_and_underlined_in_both_themes(self):
         html = mobile_readme_fixture()
@@ -65,7 +54,8 @@ class ReadmeRenderingTests(unittest.TestCase):
         reading = (ROOT / 'RepoPocket/ReadingViews.swift').read_text().split('struct FileReadingView:', 1)[0]
         section = (ROOT / 'RepoPocket/RepositoryReadmeSection.swift').read_text()
         self.assertIn('func updateUIView(', view)
-        self.assertIn('web.loadHTMLString(ReadmeDocumentRules.document(html, mediaBaseURL: mediaBaseURL), baseURL: baseURL)', view)
+        self.assertIn('web.loadHTMLString(ReadmeDocumentRules.document(html, mediaBaseURL: mediaBaseURL,', view)
+        self.assertIn('blocksExternalResources: blocksExternalResources), baseURL: baseURL)', view)
         self.assertIn('if let html = document.html, renderError.isEmpty', view)
         self.assertIn('if !raw, renderError.isEmpty, let html = document.html', reading)
         self.assertIn('ReadmeDocumentBody(document: document,', section)

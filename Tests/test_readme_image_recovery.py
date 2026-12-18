@@ -17,7 +17,8 @@ class ReadmeImageRecoveryTests(unittest.TestCase):
     def test_recovery_is_isolated_in_both_inline_and_fullscreen_views(self):
         source = (ROOT / 'RepoPocket/ReadmeHTMLView.swift').read_text()
         injection = source.split('source: ReadmeDocumentRules.imageRecovery,', 1)[1]
-        self.assertTrue(injection.startswith('\n            injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: .defaultClient)'))
+        self.assertTrue(injection.lstrip().startswith('injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: .defaultClient)'))
+        self.assertIn('if !blocksExternalResources {', source.split('source: ReadmeDocumentRules.imageRecovery', 1)[0])
         self.assertLess(source.index('source: ReadmeDocumentRules.imageRecovery'), source.index('if !scrolling'))
         self.assertIn('allowsContentJavaScript = false', source)
         self.assertIn('removeAllUserScripts()', source)

@@ -44,6 +44,8 @@ targets:
         product: RepoPocketThemeSupport
       - package: MarkdownUI
         product: MarkdownUI
+      - package: swift-cmark
+        product: cmark-gfm
       - package: ZIPFoundation
       - target: RepoPocketShare
         embed: true

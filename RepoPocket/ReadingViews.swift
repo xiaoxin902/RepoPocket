@@ -98,6 +98,7 @@ struct RepositoryReadmeView: View {
     @State private var readingLink: ReadingLink?
     @State private var scale = 1.0
     @State private var documentIdentity: String
+    @State private var translatingSourceReady = false
     private let reusesLoadedDocument: Bool
     init(api: GitHub, repo: String, branch: String, initialDocument: ReadmeDocument? = nil) {
         self.api = api; self.repo = repo; self.branch = branch
@@ -112,19 +113,26 @@ struct RepositoryReadmeView: View {
         CommunityRules.readingBase(repo, branch: resolved, file: entryPath, raw: false)
     }
     var body: some View {
+        TranslationReader(api: api, source: translatingSourceReady ? .readme(repo: repo, branch: resolved, document: document) : nil) { translation in
+            readerBody(translation)
+        }
+    }
+    private func readerBody(_ translation: TranslationReaderDisplay) -> some View {
         VStack(alignment: .leading, spacing: 12) {
             if let document {
-                if document.source != nil { Toggle("查看原文", isOn: $raw) }
-                if !renderError.isEmpty { Text(renderError).font(.caption).foregroundStyle(.secondary) }
-                if !raw, renderError.isEmpty, let html = document.html {
-                    ContentZoomControls(scale: $scale).frame(maxWidth: .infinity, alignment: .trailing)
-                    ReadmeHTMLView(html: html, baseURL: webBase,
-                        mediaBaseURL: CommunityRules.readingBase(repo, branch: resolved, file: entryPath, raw: true),
-                        scrolling: true, scale: scale, height: .constant(0), onScaleChange: { scale = $0 }, onFailure: { renderError = $0 }) {
-                        readingLink = ReadingLink(url: $0)
-                    }.frame(maxWidth: .infinity, maxHeight: .infinity)
-                } else if let source = document.source {
-                    SourceCodeView(text: source, filename: entryPath)
+                if document.source != nil { Toggle("查看原文", isOn: $raw).disabled(translation.html != nil) }
+                TranslatedMarkdownBody(html: translation.html, baseURL: webBase, api: api, scrolling: true) {
+                    if !renderError.isEmpty { Text(renderError).font(.caption).foregroundStyle(.secondary) }
+                    if !raw, renderError.isEmpty, let html = document.html {
+                        ContentZoomControls(scale: $scale).frame(maxWidth: .infinity, alignment: .trailing)
+                        ReadmeHTMLView(html: html, baseURL: webBase,
+                            mediaBaseURL: CommunityRules.readingBase(repo, branch: resolved, file: entryPath, raw: true),
+                            scrolling: true, scale: scale, height: .constant(0), onScaleChange: { scale = $0 }, onFailure: { renderError = $0 }) {
+                            readingLink = ReadingLink(url: $0)
+                        }.frame(maxWidth: .infinity, maxHeight: .infinity)
+                    } else if let source = document.source {
+                        SourceCodeView(text: source, filename: entryPath)
+                    }
                 }
             } else if error.isEmpty { ProgressView("加载自述文件…") }
             if !error.isEmpty { Text(error); Button("重试") { revision += 1 } }
@@ -132,17 +140,25 @@ struct RepositoryReadmeView: View {
         }.padding().frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .navigationTitle((entryPath as NSString).lastPathComponent).adaptiveWorkspaceLayout()
         .sheet(item: $readingLink) { ReadingLinkDestination(url: $0.url, api: api) { readingLink = nil } }
-        .toolbar { Button("刷新") { revision += 1 } }
+        .toolbar {
+            ToolbarItemGroup(placement: .navigationBarTrailing) {
+                translation.button
+                Button("刷新") { translatingSourceReady = false; revision += 1 }
+            }
+        }
         .task(id: [repo, branch, api.accountID, AccountStore.generation.uuidString, String(revision)]) {
             let identity = api.accountID + "\n" + AccountStore.generation.uuidString
+            translatingSourceReady = false
             if documentIdentity != identity { document = nil; documentIdentity = identity }
-            if revision == 0 && reusesLoadedDocument && document != nil { return }
+            if revision == 0 && reusesLoadedDocument && document != nil {
+                translatingSourceReady = true; return
+            }
             error = ""; renderError = ""
             do {
                 let selected = try await api.resolvedBranch(repo, branch: branch)
                 let loaded = try await api.repositoryReadmeDocument(repo, branch: selected)
                 try Task.checkCancellation(); guard api.isCurrentSession else { return }
-                resolved = selected; entryPath = loaded.entry.path; document = loaded
+                resolved = selected; entryPath = loaded.entry.path; document = loaded; translatingSourceReady = true
             } catch {
                 if !Task.isCancelled, api.isCurrentSession, !RefreshFailure.isCancellation(error) {
                     self.error = (error as? GitHubAPIError)?.status == 404 ? "此分支没有 README，或账号没有读取权限。" : error.localizedDescription

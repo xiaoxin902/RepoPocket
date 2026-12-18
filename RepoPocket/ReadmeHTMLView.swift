@@ -8,6 +8,7 @@ struct ReadmeHTMLView: UIViewRepresentable {
     var mediaBaseURL: URL? = nil
     var scrolling = false
     var scale = 1.0
+    var blocksExternalResources = false
     @Binding var height: CGFloat
     var onScaleChange: (Double) -> Void = { _ in }
     var onFailure: (String) -> Void = { _ in }
@@ -19,8 +20,10 @@ struct ReadmeHTMLView: UIViewRepresentable {
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = .nonPersistent()
         configuration.defaultWebpagePreferences.allowsContentJavaScript = false
-        configuration.userContentController.addUserScript(WKUserScript(source: ReadmeDocumentRules.imageRecovery,
-            injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: .defaultClient))
+        if !blocksExternalResources {
+            configuration.userContentController.addUserScript(WKUserScript(source: ReadmeDocumentRules.imageRecovery,
+                injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: .defaultClient))
+        }
         if !scrolling {
             configuration.userContentController.add(HeightHandler(context.coordinator), contentWorld: .defaultClient, name: "readmeSize")
             configuration.userContentController.addUserScript(WKUserScript(source: ReadmeDocumentRules.heightObserver,
@@ -43,10 +46,11 @@ struct ReadmeHTMLView: UIViewRepresentable {
     func updateUIView(_ web: WKWebView, context: Context) {
         context.coordinator.parent = self
         context.coordinator.applyScale(scale, to: web)
-        let identity = (baseURL?.absoluteString ?? "") + "\n" + (mediaBaseURL?.absoluteString ?? "") + "\n" + html
+        let identity = "\(blocksExternalResources)\n" + (baseURL?.absoluteString ?? "") + "\n" + (mediaBaseURL?.absoluteString ?? "") + "\n" + html
         guard context.coordinator.identity != identity else { return }
         context.coordinator.identity = identity
-        web.loadHTMLString(ReadmeDocumentRules.document(html, mediaBaseURL: mediaBaseURL), baseURL: baseURL)
+        web.loadHTMLString(ReadmeDocumentRules.document(html, mediaBaseURL: mediaBaseURL,
+            blocksExternalResources: blocksExternalResources), baseURL: baseURL)
     }
     static func dismantleUIView(_ web: WKWebView, coordinator: Coordinator) {
         web.configuration.userContentController.removeScriptMessageHandler(forName: "readmeSize", contentWorld: .defaultClient)
@@ -113,7 +117,12 @@ struct ReadmeHTMLView: UIViewRepresentable {
                 if let safe = CommunityRules.webURL(url.absoluteString) { parent.openLink(safe) }
                 return
             }
-            decisionHandler(url.scheme == "about" || url == parent.baseURL ? .allow : .cancel)
+            if parent.blocksExternalResources {
+                decisionHandler(url.absoluteString == "about:blank" ||
+                    (action.navigationType == .other && url == parent.baseURL) ? .allow : .cancel)
+            } else {
+                decisionHandler(url.scheme == "about" || url == parent.baseURL ? .allow : .cancel)
+            }
         }
     }
 }

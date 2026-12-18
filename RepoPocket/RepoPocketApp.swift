@@ -971,6 +971,12 @@ struct SettingsView: View {
                     }
                     }.environment(\.softGroupPresentation, .rows)
                 }
+                QuotaCard(accessibilityID: "settings-translation-card") {
+                    NavigationLink { TranslationSettingsView() } label: {
+                        QuotaNavigationLabel { Label("AI 翻译", systemImage: "character.bubble") }
+                    }.accessibilityIdentifier("settings-ai-translation").softGroupedRow(top: true, bottom: true)
+                        .environment(\.softGroupPresentation, .rows)
+                }
                 QuotaCard(accessibilityID: "settings-about-card") {
                     Group {
                     Text("关于").font(.subheadline).foregroundStyle(.secondary).softGroupedRow(top: true)

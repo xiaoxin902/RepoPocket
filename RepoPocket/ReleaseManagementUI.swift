@@ -23,6 +23,7 @@ struct ReleaseManagementDestination: View {
     @Published var rows: [ReleaseSummary] = []
     @Published var assets: [Asset] = []
     @Published var release: ManagedRelease?
+    @Published private(set) var translationReleaseID: Int?
     @Published var notice = ""
     @Published var more = false
     @Published var listLoaded = false
@@ -114,11 +115,16 @@ struct ReleaseManagementDestination: View {
         }
     }
     func detail(_ id: Int) {
-        run { try await self.access(); try await self.reload(id) }
+        run {
+            self.translationReleaseID = nil
+            try await self.access(); try await self.reload(id)
+        }
     }
     func reload(_ id: Int) async throws {
+        translationReleaseID = nil
         let r = try await api.managedRelease(repo, id: id); try check()
         release = r; assets = []; assetPage = 1
+        translationReleaseID = r.id
         try await nextAssets(id)
     }
     func nextAssets(_ id: Int) async throws {
@@ -237,6 +243,12 @@ struct ReleaseDetailView: View {
     }
     init(state: ReleaseScreenState, id: Int) { self.id = id; _state = StateObject(wrappedValue: state) }
     var body: some View {
+        TranslationReader(api: state.api, source: state.valid && !editing && uploading == nil && state.translationReleaseID == id && state.release?.id == id ?
+            .release(repo: state.repo, document: state.release) : nil) { translation in
+            detailBody(translation)
+        }
+    }
+    private func detailBody(_ translation: TranslationReaderDisplay) -> some View {
         QuotaScrollStack {
             QuotaCard(accessibilityID: "release-detail-card") {
                 VStack(spacing: 0) {
@@ -248,15 +260,21 @@ struct ReleaseDetailView: View {
                             SoftGroupRow("body") {
                                 DisclosureGroup(isExpanded: $expanded) {
                                     VStack(alignment: .leading, spacing: 12) {
-                                        Text(ReleaseManagementRules.displayBody(r.body ?? "")).textSelection(.enabled)
-                                        if (r.body ?? "").count > ReleaseManagementRules.displayBodyLimit {
-                                            Rectangle().fill(Color(uiColor: .separator)).frame(height: 0.5)
-                                            Text("显示已限额；完整正文保留，编辑不截断。请在 GitHub 查看全文。").font(.caption)
+                                        TranslatedMarkdownBody(html: translation.html,
+                                            baseURL: CommunityRules.repositoryURL(state.repo), api: state.api) {
+                                            Text(ReleaseManagementRules.displayBody(r.body ?? "")).textSelection(.enabled)
+                                            if (r.body ?? "").count > ReleaseManagementRules.displayBodyLimit {
+                                                Rectangle().fill(Color(uiColor: .separator)).frame(height: 0.5)
+                                                Text("显示已限额；完整正文保留，编辑不截断。请在 GitHub 查看全文。").font(.caption)
+                                            }
                                         }
                                     }.frame(maxWidth: .infinity, alignment: .leading)
                                 } label: {
                                     Text("发布说明").foregroundStyle(Color.primary)
                                 }.tint(.secondary)
+                            }
+                            if translation.canToggle || translation.failed {
+                                SoftGroupRow("translation") { translation.button }
                             }
                             SoftGroupRow("assets-heading") { Text("附件").font(.subheadline).foregroundStyle(.secondary) }
                             for asset in state.assets {

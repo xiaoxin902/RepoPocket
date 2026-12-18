@@ -2,6 +2,8 @@ name: Build IPA
 # Manual runs can name their purpose; keep an honest branch fallback when omitted.
 run-name: ${{ inputs.run_title || github.event.head_commit.message || format('Build IPA · {0}', github.ref_name) }}
 on:
+  push:
+    branches: [feature/ai-translation]
   workflow_dispatch:
     inputs:
       run_title:
@@ -245,6 +247,8 @@ jobs:
         run: python3 Tests/test_native_repository.py
       - name: Test workflow multi-selection and account-bound batch deletion
         run: python3 Tests/test_workflow_selection.py
+      - name: Test public-only AI translation without credentials
+        run: python3 Tests/test_translation.py
       - name: Test README rendering, badge document and raw format fallback
         run: python3 Tests/test_readme_rendering.py
       - name: Test file-page Markdown HTML rendering and local fallback

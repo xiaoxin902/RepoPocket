@@ -126,12 +126,13 @@ enum ReadmeDocumentRules {
         return result
     }
 
-    static func document(_ fragment: String, mediaBaseURL: URL? = nil) -> String {
-        let fragment = mediaURLs(fragment, base: mediaBaseURL)
+    static func document(_ fragment: String, mediaBaseURL: URL? = nil, blocksExternalResources: Bool = false) -> String {
+        let fragment = blocksExternalResources ? fragment : mediaURLs(fragment, base: mediaBaseURL)
+        let media = blocksExternalResources ? "'none'" : "https: data:"
         return """
         <!doctype html><html><head><meta charset="utf-8">
         <meta name="viewport" content="width=device-width, initial-scale=1">
-        <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src https: data:; media-src https: data:; style-src 'unsafe-inline'; script-src 'none'; frame-src 'none'; connect-src 'none'; base-uri 'none'; form-action 'none'">
+        <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src \(media); media-src \(media); style-src 'unsafe-inline'; script-src 'none'; frame-src 'none'; connect-src 'none'; base-uri 'none'; form-action 'none'">
         <style>
         :root { color-scheme: light dark; } * { box-sizing: border-box; }
         html, body { margin: 0; padding: 0; background: transparent; -webkit-text-size-adjust: 100%; }

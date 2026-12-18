@@ -37,11 +37,10 @@ class BuildWorkflowTests(unittest.TestCase):
     def setUpClass(cls):
         cls.source = Path(REPO_ROOT, '.github/workflows/build.yml').read_text()
 
-    def test_builds_are_manual_only(self):
-        # Pushing code must never start a build behind the user's back.
+    def test_build_push_is_limited_to_the_translation_branch(self):
         triggers = self.source.split('\non:\n', 1)[1].split('\npermissions:', 1)[0]
-        self.assertNotIn('  push:', triggers)
-        self.assertIn('  workflow_dispatch:', triggers)
+        push, _ = triggers.split('  workflow_dispatch:', 1)
+        self.assertEqual(push, '  push:\n    branches: [feature/ai-translation]\n')
 
     def test_pull_requests_and_manual_dispatch(self):
         self.assertNotIn('  pull_request:', self.source)

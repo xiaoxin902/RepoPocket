@@ -22,17 +22,21 @@ struct RepositoryReadmeSection: View {
     private var resolved: String { state.value?.branch ?? branch }
     private var requestKey: String { api.accountID + "\n" + AccountStore.generation.uuidString + "\n" + repo.lowercased() + "\n" + branch }
     var body: some View {
-        Group {
-            if connected { content }
-            else { Section { content } }
+        TranslationReader(api: api, source: state.loading || !state.error.isEmpty ? nil :
+            .readme(repo: repo, branch: resolved, document: document)) { translation in
+            Group {
+                if connected { content(translation) }
+                else { Section { content(translation) } }
+            }
         }.task(id: requestKey + (revalidationID?.uuidString ?? "")) { await load() }
     }
-    private var content: some View {
+    private func content(_ translation: TranslationReaderDisplay) -> some View {
             SoftGroupRows(spacingBefore: connected ? 10 : 0) {
                 SoftGroupRow("heading") {
                     HStack {
                         Label(document?.entry.name ?? "README", systemImage: "info.circle").font(.subheadline).foregroundStyle(.secondary)
                         Spacer()
+                        translation.button
                         if let entry = document?.entry, canWrite {
                             NavigationLink("编辑") { FileView(api: api, repo: repo, entry: entry, branch: resolved, canWrite: canWrite) }
                                 .buttonStyle(.borderless)
@@ -46,10 +50,13 @@ struct RepositoryReadmeSection: View {
                 }
                 if let document {
                     SoftGroupRow("body") {
-                        ReadmeDocumentBody(document: document,
-                            baseURL: CommunityRules.readingBase(repo, branch: resolved, file: document.entry.path, raw: false),
-                            mediaBaseURL: CommunityRules.readingBase(repo, branch: resolved, file: document.entry.path, raw: true),
-                            api: api, expanded: true, height: $state.bodyHeight)
+                        let baseURL = CommunityRules.readingBase(repo, branch: resolved, file: document.entry.path, raw: false)
+                        TranslatedMarkdownBody(html: translation.html, baseURL: baseURL, api: api) {
+                            ReadmeDocumentBody(document: document,
+                                baseURL: baseURL,
+                                mediaBaseURL: CommunityRules.readingBase(repo, branch: resolved, file: document.entry.path, raw: true),
+                                api: api, expanded: true, height: $state.bodyHeight)
+                        }
                     }
                     SoftGroupRow("reader") { NavigationLink("全屏阅读") { RepositoryReadmeView(api: api, repo: repo, branch: resolved, initialDocument: document) } }
                 } else if state.error.isEmpty {
