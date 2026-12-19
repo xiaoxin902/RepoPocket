@@ -119,6 +119,20 @@ private func json(_ value: Any) -> Data { try! JSONSerialization.data(withJSONOb
         } catch TranslationError.unverified {}
         mock.repository = good
 
+        mock.requests = []
+        try await service.probe(config)
+        precondition(mock.requests.count == 1 && mock.requests.first?.url == endpoint)
+        let longText = String(repeating: "Hello 🧪 ", count: 3000)
+        let longSource = TranslationSource(repo: readme.repo, location: readme.location, text: longText)
+        let chunks = try TranslationService.batches([longText])
+        precondition(longSource.eligible && chunks.count > 3)
+        precondition(chunks.flatMap { $0 }.map { $0.text }.joined() == longText)
+        mock.document = file(longText); mock.requests = []
+        let joined = try await translate(longSource)
+        precondition(joined == [String(repeating: "这是译文 🧪", count: chunks.count)])
+        precondition(mock.requests.count == chunks.count * 3)
+        precondition(TranslationError.message(TranslationError.http(401)).contains("密钥"))
+
         let limiter = TranslationLimiter(limit: 1)
         var anotherAcquired = false
         try await limiter.acquire()

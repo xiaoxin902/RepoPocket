@@ -92,6 +92,22 @@ private enum TranslationKeychain {
     @State private var key = ""
     @State private var status = ""
     @State private var confirmEnable = false
+    @State private var testing = false
+
+    private func testConnection() {
+        guard !dirty, let config = settings.configuration else { return }
+        let revision = settings.revision
+        testing = true; status = "正在测试连接…"
+        Task { @MainActor in
+            defer { testing = false }
+            do {
+                try await TranslationService().probe(config)
+                if revision == settings.revision { status = "连接成功，模型已返回有效格式。" }
+            } catch {
+                if revision == settings.revision { status = TranslationError.message(error) }
+            }
+        }
+    }
 
     private var dirty: Bool { address != settings.address || model != settings.model || !key.isEmpty }
 
@@ -108,6 +124,10 @@ private enum TranslationKeychain {
                         status = "配置已保存。若要自动翻译，请重新启用。"
                     } else { status = "请检查 HTTPS 地址、模型和密钥；更换地址时须重新输入密钥。也可能无法写入钥匙串。" }
                 }.disabled(!dirty && settings.configuration != nil)
+                Button(testing ? "测试中…" : "测试连接", action: testConnection)
+                    .disabled(testing || dirty || settings.configuration == nil)
+                Text("先保存配置。测试仅向服务发送一句示例，可能计费。")
+                    .font(.caption).foregroundStyle(.secondary)
                 if settings.configuration != nil {
                     Button("清除 AI 密钥", role: .destructive) {
                         status = settings.clearKey() ? "密钥已清除。" : "无法清除钥匙串密钥；自动翻译已关闭。"
@@ -122,7 +142,7 @@ private enum TranslationKeychain {
                     if value { confirmEnable = true } else { settings.setEnabled(false) }
                 })).disabled(!settings.enabled && (dirty || settings.configuration == nil))
             } header: { Text("授权") } footer: {
-                Text("启用后，已核验为公开的 README 和已发布 Release 正文会发送到所选第三方服务。不会发送 GitHub Token、账号或独立的仓库元数据。超过 24 KiB 或无法核验的正文保留原文。可随时关闭。")
+                Text("启用后，已核验为公开的 README 和已发布 Release 正文会发送到所选第三方服务。不会发送 GitHub Token、账号或独立的仓库元数据。长文分段请求，可能多次计费。超过 128 KiB 或无法核验时保留原文。关闭自动翻译后仍可手动确认单次翻译。")
             }
             if !status.isEmpty { Text(status).foregroundStyle(.secondary) }
         }

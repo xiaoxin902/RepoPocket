@@ -27,6 +27,14 @@ class TranslationTests(unittest.TestCase):
         self.assertIn('blocksExternalResources: blocksExternalResources', renderer)
         self.assertIn('allowsContentJavaScript = false', renderer)
 
+    def test_idle_reader_has_manual_action(self):
+        reader = (APP / 'TranslationReader.swift').read_text()
+        self.assertIn('"翻译"', reader)
+        self.assertIn('翻译中', reader)
+        self.assertNotIn('guard api.isCurrentSession, settings.enabled', reader)
+        self.assertNotIn('if translation.canToggle || translation.failed', (APP / 'ReleaseManagementUI.swift').read_text())
+        self.assertIn('测试连接', (APP / 'TranslationSettings.swift').read_text())
+
     def test_opt_in_and_scoped_reader(self):
         settings = (APP / 'TranslationSettings.swift').read_text()
         for marker in ('SecureField', 'SecItemAdd', 'SecItemDelete', 'WhenUnlockedThisDeviceOnly',

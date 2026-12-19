@@ -29,7 +29,7 @@ struct TranslationSource: Equatable {
         case readme(branch: String, path: String, sha: String)
         case release(id: Int, draft: Bool, published: Bool)
     }
-    static let sourceLimit = 24 * 1024
+    static let sourceLimit = 128 * 1024
     let repo: String
     let location: Location
     let text: String
@@ -94,7 +94,28 @@ struct TranslationSource: Equatable {
     }
 }
 
-enum TranslationError: Error { case unverified, invalidResponse, invalidDocument }
+enum TranslationError: Error {
+    case unverified, invalidResponse, invalidDocument, http(Int), verificationLimit, verificationNetwork, oversized
+
+    static func message(_ error: Error) -> String {
+        if let network = error as? URLError {
+            return network.code == .timedOut ? "翻译服务超时。" : "无法连接翻译服务，请检查网络和 HTTPS 地址。"
+        }
+        guard let problem = error as? Self else { return "无法解析翻译结果，请检查模型是否支持 JSON 数组输出。" }
+        switch problem {
+        case .unverified: return "无法确认仓库公开或正文与公开版本一致，请刷新后重试。"
+        case .verificationLimit: return "GitHub 限制了匿名核验请求，请稍后再试。"
+        case .verificationNetwork: return "无法连接 GitHub 核验公开正文，请检查网络。"
+        case .invalidDocument: return "没有可翻译的文字，或文档结构过于复杂。"
+        case .invalidResponse: return "模型返回的格式或段数不符，或输出被截断。"
+        case .oversized: return "译文过长，已停止请求。"
+        case .http(401), .http(403): return "AI 密钥无效或没有模型访问权限。"
+        case .http(400), .http(404), .http(422): return "请检查 API 地址、模型名称及聊天接口兼容性。"
+        case .http(429): return "翻译服务限流或额度不足。"
+        case .http(let code): return "翻译服务请求失败（HTTP \(code)）。"
+        }
+    }
+}
 
 struct TranslationService {
     // Separate from GitHub's authenticated transport. Never allow either request to redirect.
@@ -117,7 +138,9 @@ struct TranslationService {
 
     static func fetch(_ request: URLRequest, limit: Int) async throws -> Data {
         let (bytes, response) = try await session.bytes(for: request)
-        guard let http = response as? HTTPURLResponse, http.statusCode == 200, http.url == request.url,
+        guard let http = response as? HTTPURLResponse else { throw TranslationError.invalidResponse }
+        guard http.statusCode == 200 else { throw TranslationError.http(http.statusCode) }
+        guard http.url == request.url,
               response.expectedContentLength <= Int64(limit) else { throw TranslationError.invalidResponse }
         var data = Data()
         for try await byte in bytes {
@@ -165,29 +188,83 @@ struct TranslationService {
         try await limiter.acquire()
         defer { limiter.release() }
         try check()
-        do {
-            let metadata = try await send(TranslationSource.githubRequest(repositoryURL), 512 * 1024)
+        func verify() async throws {
             try check()
-            guard source.matchesPublicRepository(metadata) else { throw TranslationError.unverified }
-            let document = try await send(bodyRequest, 256 * 1024)
-            try check()
-            guard source.matchesPublicBody(document) else { throw TranslationError.unverified }
-        } catch {
-            try check()
-            throw TranslationError.unverified
+            do {
+                let metadata = try await send(TranslationSource.githubRequest(repositoryURL), 512 * 1024)
+                try check()
+                guard source.matchesPublicRepository(metadata) else { throw TranslationError.unverified }
+                let document = try await send(bodyRequest, 1024 * 1024)
+                try check()
+                guard source.matchesPublicBody(document) else { throw TranslationError.unverified }
+            } catch {
+                try check()
+                switch error {
+                case TranslationError.http(403), TranslationError.http(429): throw TranslationError.verificationLimit
+                case is URLError: throw TranslationError.verificationNetwork
+                default: throw TranslationError.unverified
+                }
+            }
         }
+        try await verify()
         if let scope, recent.scope == scope,
            let previous = recent.entries.last(where: { $0.0 == source }) { return previous.1 }
-        let request = try Self.request(configuration: configuration, segments: segments)
-        try check()
-        let response = try await send(request, 512 * 1024)
-        try check()
-        let values = try Self.decode(response, count: segments.count)
+        var values = Array(repeating: "", count: segments.count)
+        var size = 0
+        for (index, batch) in try Self.batches(segments).enumerated() {
+            if index > 0 { try await verify() }
+            let request = try Self.request(configuration: configuration, segments: batch.map { $0.text })
+            try check()
+            let response = try await send(request, 512 * 1024)
+            try check()
+            let results = try Self.decode(response, count: batch.count)
+            for (piece, result) in zip(batch, results) {
+                size += result.utf8.count
+                guard size <= 4 * TranslationSource.sourceLimit else { throw TranslationError.oversized }
+                values[piece.node] += result
+            }
+        }
         if let scope, recent.scope == scope {
             recent.entries.append((source, values))
             if recent.entries.count > 8 { recent.entries.removeFirst() }
         }
         return values
+    }
+
+    func probe(_ configuration: TranslationConfiguration) async throws {
+        let request = try Self.request(configuration: configuration, segments: ["Hello, world!"])
+        let data = try await send(request, 64 * 1024)
+        _ = try Self.decode(data, count: 1)
+    }
+
+    struct Piece { let node: Int; let text: String }
+    static func batches(_ segments: [String]) throws -> [[Piece]] {
+        var result: [[Piece]] = [], batch: [Piece] = []
+        let limit = 8192
+        var bytes = 0
+        func append(_ text: String, node: Int) {
+            if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return }
+            if bytes + text.utf8.count > limit || batch.count >= 96 {
+                result.append(batch); batch = []; bytes = 0
+            }
+            batch.append(Piece(node: node, text: text)); bytes += text.utf8.count
+        }
+        for (node, text) in segments.enumerated() {
+            if text.utf8.count <= limit { append(text, node: node); continue }
+            var part = ""
+            for character in text {
+                let width = character.utf8.count
+                guard width <= limit else { throw TranslationError.invalidDocument }
+                if part.utf8.count + width > limit || (part.utf8.count >= 6144 && character.isWhitespace) {
+                    append(part, node: node); part = ""
+                }
+                part.append(character)
+            }
+            append(part, node: node)
+        }
+        if !batch.isEmpty { result.append(batch) }
+        guard !result.isEmpty, result.count <= 64 else { throw TranslationError.invalidDocument }
+        return result
     }
 
     static func request(configuration: TranslationConfiguration, segments: [String]) throws -> URLRequest {

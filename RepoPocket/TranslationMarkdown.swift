@@ -46,7 +46,7 @@ enum TranslationMarkdown {
             let text = String(cString: literal)
             let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmed.isEmpty else { continue }
-            guard segments.count < 512 else { throw TranslationError.invalidDocument }
+            guard segments.count < 4096 else { throw TranslationError.invalidDocument }
             if let translations {
                 guard translations.indices.contains(segments.count) else { throw TranslationError.invalidDocument }
                 let value = translations[segments.count].trimmingCharacters(in: .whitespacesAndNewlines)
