@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 struct TranslationConfiguration: Equatable {
     let endpoint: URL
@@ -96,6 +97,7 @@ struct TranslationSource: Equatable {
 
 enum TranslationError: Error {
     case unverified, invalidResponse, invalidDocument, http(Int), verificationLimit, verificationNetwork, oversized, retryConfirmation
+    case diagnostic(String), blockedRetry(String), responseDetail(String)
 
     static func message(_ error: Error) -> String {
         if let network = error as? URLError {
@@ -110,6 +112,8 @@ enum TranslationError: Error {
         case .invalidResponse: return "模型返回的格式或段数不符，或输出被截断。"
         case .oversized: return "译文过长，已停止请求。"
         case .retryConfirmation: return "上次有一批未收到有效结果，服务可能已计费。确认后才会重发该批。"
+        case .diagnostic(let detail), .responseDetail(let detail): return detail
+        case .blockedRetry(let detail): return "上次失败：" + detail + "\n服务可能已计费，确认后才会重发该批。"
         case .http(401), .http(403): return "AI 密钥无效或没有模型访问权限。"
         case .http(400), .http(404), .http(422): return "请检查 API 地址、模型名称及聊天接口兼容性。"
         case .http(429): return "翻译服务限流或额度不足。"
@@ -119,6 +123,33 @@ enum TranslationError: Error {
 }
 
 struct TranslationService {
+    private static let diagnostics = Logger(subsystem: "com.wm0104.RepoPocket", category: "Translation")
+
+    // Callers supply only fixed stages; never log Foundation error descriptions or response text.
+    private static func report(_ error: Error, stage: String, batch: Int, total: Int, started: TimeInterval) -> String {
+        let elapsed = Int((ProcessInfo.processInfo.systemUptime - started) * 1000)
+        let reason: String
+        if Task.isCancelled || error is CancellationError || (error as? URLError)?.code == .cancelled {
+            reason = "请求已取消（可能离页、刷新或切后台）。"
+        } else if let network = error as? URLError {
+            let hint = stage.hasPrefix("GitHub") ? "无法完成公开核验，请稍后重试。" : TranslationError.message(network)
+            reason = "\(hint)（网络代码 \(network.errorCode)）"
+        } else if case TranslationError.http(let status) = error {
+            let hint: String
+            if stage.hasPrefix("GitHub") {
+                hint = TranslationError.message(status == 403 || status == 429 ? TranslationError.verificationLimit : .unverified)
+            } else {
+                hint = TranslationError.message(error)
+            }
+            reason = "HTTP \(status)：\(hint)"
+        } else {
+            reason = TranslationError.message(error)
+        }
+        let location = total > 0 ? "第 \(batch)/\(total) 批 · \(stage)" : stage
+        let detail = "\(location)（\(elapsed) 毫秒）：\(reason)"
+        diagnostics.notice("\(detail, privacy: .public)")
+        return detail
+    }
     // Separate from GitHub's authenticated transport. Never allow either request to redirect.
     private final class NoRedirect: NSObject, URLSessionTaskDelegate {
         func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
@@ -139,13 +170,13 @@ struct TranslationService {
 
     static func fetch(_ request: URLRequest, limit: Int) async throws -> Data {
         let (bytes, response) = try await session.bytes(for: request)
-        guard let http = response as? HTTPURLResponse else { throw TranslationError.invalidResponse }
+        guard let http = response as? HTTPURLResponse else { throw TranslationError.responseDetail("未收到有效的 HTTP 响应。") }
         guard http.statusCode == 200 else { throw TranslationError.http(http.statusCode) }
-        guard http.url == request.url,
-              response.expectedContentLength <= Int64(limit) else { throw TranslationError.invalidResponse }
+        guard http.url == request.url else { throw TranslationError.responseDetail("响应地址与请求地址不一致。") }
+        guard response.expectedContentLength <= Int64(limit) else { throw TranslationError.responseDetail("响应超过大小上限。") }
         var data = Data()
         for try await byte in bytes {
-            guard data.count < limit else { throw TranslationError.invalidResponse }
+            guard data.count < limit else { throw TranslationError.responseDetail("响应超过大小上限。") }
             data.append(byte)
         }
         return data
@@ -160,6 +191,7 @@ struct TranslationService {
             let plan: [[Piece]]
             var batches: [[String]]
             var uncertain = false
+            var firstFailure: String?
             var updated: TimeInterval
         }
         var entries: [Entry] = []
@@ -167,7 +199,7 @@ struct TranslationService {
     }
     @MainActor func translate(source: TranslationSource, repositoryURL: URL, configuration: TranslationConfiguration,
                               segments: [String], scope: Scope? = nil, confirmedRetry: Bool = false,
-                              isCurrent: () -> Bool) async throws -> [String] {
+                              showDiagnostics: Bool = false, isCurrent: () -> Bool) async throws -> [String] {
         func check() throws {
             try Task.checkCancellation()
             guard isCurrent() else { throw CancellationError() }
@@ -197,17 +229,22 @@ struct TranslationService {
         try await limiter.acquire()
         defer { limiter.release() }
         try check()
-        func verify() async throws {
+        func verify(batch: Int, total: Int) async throws {
             try check()
+            var stage = "GitHub 仓库公开核验"
+            let started = ProcessInfo.processInfo.systemUptime
             do {
                 let metadata = try await send(TranslationSource.githubRequest(repositoryURL), 512 * 1024)
                 try check()
                 guard source.matchesPublicRepository(metadata) else { throw TranslationError.unverified }
+                stage = "GitHub 正文核验"
                 let document = try await send(bodyRequest, 1024 * 1024)
                 try check()
                 guard source.matchesPublicBody(document) else { throw TranslationError.unverified }
             } catch {
+                let detail = Self.report(error, stage: stage, batch: batch, total: total, started: started)
                 try check()
+                if showDiagnostics { throw TranslationError.diagnostic(detail) }
                 switch error {
                 case TranslationError.http(403), TranslationError.http(429): throw TranslationError.verificationLimit
                 case is URLError: throw TranslationError.verificationNetwork
@@ -215,7 +252,6 @@ struct TranslationService {
                 }
             }
         }
-        try await verify()
         let plan = try Self.batches(segments)
         let now = ProcessInfo.processInfo.systemUptime
         let previous: Recent.Entry?
@@ -224,25 +260,41 @@ struct TranslationService {
             previous = recent.entries.last { $0.source == source && $0.plan == plan }
         } else { previous = nil }
         var finished = previous?.batches ?? []
-        guard previous?.uncertain != true || confirmedRetry else { throw TranslationError.retryConfirmation }
-        func saveProgress(uncertain: Bool) {
+        try await verify(batch: min(finished.count + 1, plan.count), total: plan.count)
+        if previous?.uncertain == true && !confirmedRetry {
+            if let detail = previous?.firstFailure { throw TranslationError.blockedRetry(detail) }
+            throw TranslationError.retryConfirmation
+        }
+        func saveProgress(uncertain: Bool, firstFailure: String? = nil) {
             guard let scope, recent.scope == scope else { return }
             recent.entries.removeAll { $0.source == source }
-            recent.entries.append(.init(source: source, plan: plan, batches: finished, uncertain: uncertain,
+            recent.entries.append(.init(source: source, plan: plan, batches: finished, uncertain: uncertain, firstFailure: firstFailure,
                                         updated: ProcessInfo.processInfo.systemUptime))
             if recent.entries.count > 8 { recent.entries.removeFirst() }
         }
         var size = finished.flatMap { $0 }.reduce(0) { $0 + $1.utf8.count }
         for index in finished.count..<plan.count {
-            if index > (previous?.batches.count ?? 0) { try await verify() }
+            if index > (previous?.batches.count ?? 0) { try await verify(batch: index + 1, total: plan.count) }
             let batch = plan[index]
             let request = try Self.request(configuration: configuration, segments: batch.map { $0.text })
             try check()
-            saveProgress(uncertain: true)
-            let response = try await send(request, 512 * 1024)
-            let results = try Self.decode(response, count: batch.count)
-            size += results.reduce(0) { $0 + $1.utf8.count }
-            guard size <= 4 * TranslationSource.sourceLimit else { throw TranslationError.oversized }
+            saveProgress(uncertain: true, firstFailure: index == previous?.batches.count ? previous?.firstFailure : nil)
+            let started = ProcessInfo.processInfo.systemUptime
+            var stage = "AI 请求或接收响应"
+            let results: [String]
+            do {
+                let response = try await send(request, 512 * 1024)
+                stage = "AI 响应解析（\(response.count) 字节）"
+                results = try Self.decode(response, count: batch.count, detailed: true)
+                size += results.reduce(0) { $0 + $1.utf8.count }
+                guard size <= 4 * TranslationSource.sourceLimit else { throw TranslationError.oversized }
+            } catch {
+                let detail = Self.report(error, stage: stage, batch: index + 1, total: plan.count, started: started)
+                saveProgress(uncertain: true, firstFailure: (index == previous?.batches.count ? previous?.firstFailure : nil) ?? detail)
+                try check()
+                if showDiagnostics { throw TranslationError.diagnostic(detail) }
+                throw error
+            }
             finished.append(results)
             saveProgress(uncertain: false)
             try check()
@@ -306,7 +358,8 @@ struct TranslationService {
         return request
     }
 
-    static func decode(_ data: Data, count: Int) throws -> [String] {
+    static func decode(_ data: Data, count: Int, detailed: Bool = false) throws -> [String] {
+        func invalid(_ reason: String) -> TranslationError { detailed ? .responseDetail(reason) : .invalidResponse }
         struct Response: Decodable {
             struct Choice: Decodable {
                 struct Message: Decodable { let content: String }
@@ -315,11 +368,24 @@ struct TranslationService {
             }
             let choices: [Choice]
         }
-        let decoded = try JSONDecoder().decode(Response.self, from: data)
-        guard let first = decoded.choices.first, first.finish_reason == "stop" else { throw TranslationError.invalidResponse }
-        let values = try JSONDecoder().decode([String].self, from: Data(first.message.content.utf8))
-        guard values.count == count, values.allSatisfy({ !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !$0.contains("\0") }),
-              values.reduce(0, { $0 + $1.utf8.count }) <= 4 * TranslationSource.sourceLimit else { throw TranslationError.invalidResponse }
+        guard let decoded = try? JSONDecoder().decode(Response.self, from: data), let first = decoded.choices.first else {
+            throw invalid("响应缺少有效的聊天结果。")
+        }
+        switch first.finish_reason {
+        case "stop": break
+        case "length": throw invalid("模型输出达到长度限制，被截断。")
+        case "content_filter": throw invalid("模型内容过滤中断了输出。")
+        case nil: throw invalid("模型未提供结束状态。")
+        default: throw invalid("模型未正常结束输出。")
+        }
+        guard let values = try? JSONDecoder().decode([String].self, from: Data(first.message.content.utf8)) else {
+            throw invalid("模型输出不是纯 JSON 字符串数组。")
+        }
+        guard values.count == count else { throw invalid("译文段数不符：预期 \(count)，实际 \(values.count)。") }
+        guard values.allSatisfy({ !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !$0.contains("\0") }) else {
+            throw invalid("模型返回了空段或无效字符。")
+        }
+        guard values.reduce(0, { $0 + $1.utf8.count }) <= 4 * TranslationSource.sourceLimit else { throw TranslationError.oversized }
         return values
     }
 }

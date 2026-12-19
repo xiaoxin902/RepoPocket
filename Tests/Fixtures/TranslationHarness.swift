@@ -151,7 +151,7 @@ private func json(_ value: Any) -> Data { try! JSONSerialization.data(withJSONOb
             let response = try await interrupted.send(request, limit: limit)
             if request.httpMethod == "POST" {
                 posts += 1
-                if posts == 2 && failSecond { throw TranslationError.invalidResponse }
+                if posts == 2 && failSecond { throw URLError(.timedOut) }
             }
             return response
         }
@@ -159,9 +159,14 @@ private func json(_ value: Any) -> Data { try! JSONSerialization.data(withJSONOb
             try await resuming.translate(source: longSource, repositoryURL: repoURL, configuration: config,
                 segments: [longText], scope: resumeScope, confirmedRetry: confirmed) { true }
         }
-        do { _ = try await resume(); fatalError("second POST should fail") } catch TranslationError.invalidResponse {}
+        do { _ = try await resume(); fatalError("second POST should fail") }
+        catch let error as URLError { precondition(error.code == .timedOut) }
         precondition(posts == 2)
-        do { _ = try await resume(); fatalError("uncertain POST silently retried") } catch TranslationError.retryConfirmation {}
+        do { _ = try await resume(); fatalError("uncertain POST silently retried") }
+        catch TranslationError.blockedRetry(let firstFailure) {
+            precondition(firstFailure.contains("第 2/") && firstFailure.contains("AI 请求或接收响应"))
+            precondition(firstFailure.contains("超时") && firstFailure.contains("-1001"))
+        }
         precondition(posts == 2)
         failSecond = false; interrupted.requests = []
         let resumed = try await resume(confirmed: true)

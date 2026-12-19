@@ -79,7 +79,15 @@ import SwiftUI
                 if presentation.identity == id && !confirmed { return }
                 let run = UUID()
                 attempt = run; presentation.begin(id)
-                defer { if attempt == run { attempt = nil } }
+                defer {
+                    if attempt == run {
+                        if Task.isCancelled && identity == id && presentation.html == nil {
+                            failure = "翻译已中断（可能切后台或离开页面）。如需继续，请确认重试。"
+                            presentation.fail(for: id)
+                        }
+                        attempt = nil
+                    }
+                }
                 do {
                     let path = try GitHub.repoPath(id.source.repo)
                     guard let repositoryURL = URL(string: "https://api.github.com" + path) else { throw TranslationError.unverified }
@@ -87,7 +95,7 @@ import SwiftUI
                     guard !segments.isEmpty else { throw TranslationError.invalidDocument }
                     let values = try await TranslationService().translate(source: id.source, repositoryURL: repositoryURL,
                         configuration: configuration, segments: segments, scope: .init(generation: id.generation, settings: id.settings),
-                        confirmedRetry: confirmed) {
+                        confirmedRetry: confirmed, showDiagnostics: true) {
                             attempt == run && api.isCurrentSession && AccountStore.generation == id.generation &&
                                 scenePhase == .active && (settings.enabled || confirmed) && settings.revision == id.settings
                         }
