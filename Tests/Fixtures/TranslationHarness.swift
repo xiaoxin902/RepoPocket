@@ -133,6 +133,42 @@ private func json(_ value: Any) -> Data { try! JSONSerialization.data(withJSONOb
         precondition(mock.requests.count == chunks.count * 3)
         precondition(TranslationError.message(TranslationError.http(401)).contains("密钥"))
 
+        var permit = TranslationPermit<String>()
+        let requestID = UUID()
+        permit.issue(for: "one", request: requestID)
+        precondition(!permit.consume(for: "two", request: requestID))
+        precondition(!permit.consume(for: "one", request: UUID()))
+        precondition(permit.consume(for: "one", request: requestID))
+        precondition(!permit.consume(for: "one", request: requestID))
+        permit.issue(for: "one", request: requestID); permit.revoke()
+        precondition(!permit.consume(for: "one", request: requestID))
+
+        let resumeScope = TranslationService.Scope(generation: UUID(), settings: UUID())
+        let interrupted = MockTransport(); interrupted.document = file(longText)
+        var posts = 0
+        var failSecond = true
+        let resuming = TranslationService { request, limit in
+            let response = try await interrupted.send(request, limit: limit)
+            if request.httpMethod == "POST" {
+                posts += 1
+                if posts == 2 && failSecond { throw TranslationError.invalidResponse }
+            }
+            return response
+        }
+        func resume(confirmed: Bool = false) async throws -> [String] {
+            try await resuming.translate(source: longSource, repositoryURL: repoURL, configuration: config,
+                segments: [longText], scope: resumeScope, confirmedRetry: confirmed) { true }
+        }
+        do { _ = try await resume(); fatalError("second POST should fail") } catch TranslationError.invalidResponse {}
+        precondition(posts == 2)
+        do { _ = try await resume(); fatalError("uncertain POST silently retried") } catch TranslationError.retryConfirmation {}
+        precondition(posts == 2)
+        failSecond = false; interrupted.requests = []
+        let resumed = try await resume(confirmed: true)
+        precondition(resumed == joined && posts == chunks.count + 1)
+        let methods = interrupted.requests.map { $0.httpMethod ?? "" }
+        precondition(methods == Array(repeating: ["GET", "GET", "POST"], count: chunks.count - 1).flatMap { $0 })
+
         let limiter = TranslationLimiter(limit: 1)
         var anotherAcquired = false
         try await limiter.acquire()

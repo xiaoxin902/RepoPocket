@@ -9,7 +9,7 @@ import SwiftUI
     @State private var presentation = TranslationPresentation<Identity>()
     @State private var retry = UUID()
     @State private var attempt: UUID?
-    @State private var manual: Identity?
+    @State private var manual = TranslationPermit<Identity>()
     @State private var failure = ""
 
     private var unavailable: String? {
@@ -52,16 +52,21 @@ import SwiftUI
             automatic: settings.enabled,
             toggle: { if let current { presentation.toggle(for: current) } },
             restart: {
-                guard let current, current == identity else { return }
-                manual = current; retry = UUID()
+                guard scenePhase == .active, let current, current == identity else { return }
+                let request = UUID()
+                manual.issue(for: current, request: request); retry = request
             })
         content(display)
             .task(id: work) {
-                guard let id = work.identity else { attempt = nil; manual = nil; presentation = .init(); return }
-                guard work.active, settings.revision == id.settings, settings.enabled || manual == id,
-                      let configuration = settings.configuration else { return }
+                guard !Task.isCancelled, work.retry == retry, work.identity == identity else { return }
+                guard let id = work.identity else { attempt = nil; manual.revoke(); presentation = .init(); return }
+                guard work.active, scenePhase == .active, settings.revision == id.settings,
+                      let configuration = settings.configuration else { manual.revoke(); return }
+                let confirmed = manual.consume(for: id, request: work.retry)
+                guard settings.enabled || confirmed else { return }
                 if presentation.identity == id && presentation.html != nil { return }
-                if presentation.identity == id && presentation.failed && manual != id { return }
+                // A restarted task cannot replay a canceled automatic or manual request.
+                if presentation.identity == id && !confirmed { return }
                 let run = UUID()
                 attempt = run; presentation.begin(id)
                 defer { if attempt == run { attempt = nil } }
@@ -71,9 +76,10 @@ import SwiftUI
                     let segments = try TranslationMarkdown.segments(in: id.source.text)
                     guard !segments.isEmpty else { throw TranslationError.invalidDocument }
                     let values = try await TranslationService().translate(source: id.source, repositoryURL: repositoryURL,
-                        configuration: configuration, segments: segments, scope: .init(generation: id.generation, settings: id.settings)) {
+                        configuration: configuration, segments: segments, scope: .init(generation: id.generation, settings: id.settings),
+                        confirmedRetry: confirmed) {
                             attempt == run && api.isCurrentSession && AccountStore.generation == id.generation &&
-                                (settings.enabled || manual == id) && settings.revision == id.settings
+                                scenePhase == .active && (settings.enabled || confirmed) && settings.revision == id.settings
                         }
                     try Task.checkCancellation()
                     guard attempt == run, api.isCurrentSession, settings.revision == id.settings else { return }
@@ -81,11 +87,11 @@ import SwiftUI
                 } catch {
                     guard !Task.isCancelled, !(error is CancellationError), attempt == run,
                           api.isCurrentSession, settings.revision == id.settings else { return }
-                    manual = nil; failure = TranslationError.message(error)
+                    failure = TranslationError.message(error)
                     presentation.fail(for: id)
                 }
             }
-            .onDisappear { attempt = nil; manual = nil }
+            .onDisappear { attempt = nil; manual.revoke() }
     }
 }
 
@@ -99,7 +105,7 @@ struct TranslationReaderDisplay {
     let toggle: () -> Void
     let restart: () -> Void
 
-    var button: some View { TranslationAction(display: self) }
+    @MainActor var button: some View { TranslationAction(display: self) }
 }
 
 private struct TranslationAction: View {
@@ -123,7 +129,7 @@ private struct TranslationAction: View {
                     }
                     Button("取消", role: .cancel) {}
                 } message: {
-                    Text(display.blocked ?? ((display.error.map { $0 + "\n" } ?? "") + "仅向已配置的 AI 服务发送经核验的公开正文。长文会分段请求，可能产生费用。"))
+                    Text(display.blocked ?? ((display.error.map { $0 + "\n" } ?? "") + "仅向已配置的 AI 服务发送经核验的公开正文。长文分段请求；如果上一批未收到结果，重发可能再次计费。"))
                 }
             }
         }.buttonStyle(.borderless)

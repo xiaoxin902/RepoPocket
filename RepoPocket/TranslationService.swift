@@ -95,7 +95,7 @@ struct TranslationSource: Equatable {
 }
 
 enum TranslationError: Error {
-    case unverified, invalidResponse, invalidDocument, http(Int), verificationLimit, verificationNetwork, oversized
+    case unverified, invalidResponse, invalidDocument, http(Int), verificationLimit, verificationNetwork, oversized, retryConfirmation
 
     static func message(_ error: Error) -> String {
         if let network = error as? URLError {
@@ -109,6 +109,7 @@ enum TranslationError: Error {
         case .invalidDocument: return "没有可翻译的文字，或文档结构过于复杂。"
         case .invalidResponse: return "模型返回的格式或段数不符，或输出被截断。"
         case .oversized: return "译文过长，已停止请求。"
+        case .retryConfirmation: return "上次有一批未收到有效结果，服务可能已计费。确认后才会重发该批。"
         case .http(401), .http(403): return "AI 密钥无效或没有模型访问权限。"
         case .http(400), .http(404), .http(422): return "请检查 API 地址、模型名称及聊天接口兼容性。"
         case .http(429): return "翻译服务限流或额度不足。"
@@ -154,11 +155,19 @@ struct TranslationService {
     @MainActor private final class Recent {
         static let shared = Recent()
         var scope: Scope?
-        var entries: [(TranslationSource, [String])] = []
+        struct Entry {
+            let source: TranslationSource
+            let plan: [[Piece]]
+            var batches: [[String]]
+            var uncertain = false
+            var updated: TimeInterval
+        }
+        var entries: [Entry] = []
         var executing: [TranslationSource] = []
     }
     @MainActor func translate(source: TranslationSource, repositoryURL: URL, configuration: TranslationConfiguration,
-                              segments: [String], scope: Scope? = nil, isCurrent: () -> Bool) async throws -> [String] {
+                              segments: [String], scope: Scope? = nil, confirmedRetry: Bool = false,
+                              isCurrent: () -> Bool) async throws -> [String] {
         func check() throws {
             try Task.checkCancellation()
             guard isCurrent() else { throw CancellationError() }
@@ -207,26 +216,40 @@ struct TranslationService {
             }
         }
         try await verify()
-        if let scope, recent.scope == scope,
-           let previous = recent.entries.last(where: { $0.0 == source }) { return previous.1 }
-        var values = Array(repeating: "", count: segments.count)
-        var size = 0
-        for (index, batch) in try Self.batches(segments).enumerated() {
-            if index > 0 { try await verify() }
+        let plan = try Self.batches(segments)
+        let now = ProcessInfo.processInfo.systemUptime
+        let previous: Recent.Entry?
+        if let scope, recent.scope == scope {
+            recent.entries.removeAll { now - $0.updated > 15 * 60 }
+            previous = recent.entries.last { $0.source == source && $0.plan == plan }
+        } else { previous = nil }
+        var finished = previous?.batches ?? []
+        guard previous?.uncertain != true || confirmedRetry else { throw TranslationError.retryConfirmation }
+        func saveProgress(uncertain: Bool) {
+            guard let scope, recent.scope == scope else { return }
+            recent.entries.removeAll { $0.source == source }
+            recent.entries.append(.init(source: source, plan: plan, batches: finished, uncertain: uncertain,
+                                        updated: ProcessInfo.processInfo.systemUptime))
+            if recent.entries.count > 8 { recent.entries.removeFirst() }
+        }
+        var size = finished.flatMap { $0 }.reduce(0) { $0 + $1.utf8.count }
+        for index in finished.count..<plan.count {
+            if index > (previous?.batches.count ?? 0) { try await verify() }
+            let batch = plan[index]
             let request = try Self.request(configuration: configuration, segments: batch.map { $0.text })
             try check()
+            saveProgress(uncertain: true)
             let response = try await send(request, 512 * 1024)
-            try check()
             let results = try Self.decode(response, count: batch.count)
-            for (piece, result) in zip(batch, results) {
-                size += result.utf8.count
-                guard size <= 4 * TranslationSource.sourceLimit else { throw TranslationError.oversized }
-                values[piece.node] += result
-            }
+            size += results.reduce(0) { $0 + $1.utf8.count }
+            guard size <= 4 * TranslationSource.sourceLimit else { throw TranslationError.oversized }
+            finished.append(results)
+            saveProgress(uncertain: false)
+            try check()
         }
-        if let scope, recent.scope == scope {
-            recent.entries.append((source, values))
-            if recent.entries.count > 8 { recent.entries.removeFirst() }
+        var values = Array(repeating: "", count: segments.count)
+        for (batch, results) in zip(plan, finished) {
+            for (piece, result) in zip(batch, results) { values[piece.node] += result }
         }
         return values
     }
@@ -237,7 +260,7 @@ struct TranslationService {
         _ = try Self.decode(data, count: 1)
     }
 
-    struct Piece { let node: Int; let text: String }
+    struct Piece: Equatable { let node: Int; let text: String }
     static func batches(_ segments: [String]) throws -> [[Piece]] {
         var result: [[Piece]] = [], batch: [Piece] = []
         let limit = 8192
@@ -313,6 +336,19 @@ struct TranslationService {
         active += 1
     }
     func release() { active -= 1 }
+}
+
+struct TranslationPermit<Identity: Equatable> {
+    private var pending: (identity: Identity, request: UUID)?
+
+    mutating func issue(for identity: Identity, request: UUID) { pending = (identity, request) }
+    mutating func revoke() { pending = nil }
+
+    mutating func consume(for identity: Identity, request: UUID) -> Bool {
+        guard let pending, pending.identity == identity, pending.request == request else { return false }
+        revoke()
+        return true
+    }
 }
 
 struct TranslationPresentation<Identity: Equatable> {

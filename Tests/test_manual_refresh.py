@@ -11,7 +11,15 @@ for source in Path(REPO_ROOT, 'RepoPocket').glob('*.swift'):
     assert ('scenePhase' in s) == (source.name in ('RepoPocketApp.swift', 'WorkflowViews.swift', 'LocalProjectView.swift', 'LocalGitStageView.swift', 'CollaborationViews.swift', 'TranslationReader.swift')), source
     if source.name == 'TranslationReader.swift':
         assert 'active: scenePhase == .active' in s
-        assert s.index('guard work.active, settings.revision == id.settings, settings.enabled,') < s.index('TranslationService().translate(')
+        task = s.split('.task(id: work)', 1)[1].split('.onDisappear', 1)[0]
+        before_send, sending = task.split('TranslationService().translate(', 1)
+        assert 'guard work.active, scenePhase == .active, settings.revision == id.settings' in before_send
+        assert 'let confirmed = manual.consume(for: id, request: work.retry)' in before_send
+        assert 'guard settings.enabled || confirmed else { return }' in before_send
+        assert 'if presentation.identity == id && !confirmed { return }' in before_send
+        assert all(check in sending for check in ('scenePhase == .active', 'attempt == run',
+                                                 'api.isCurrentSession', 'AccountStore.generation == id.generation',
+                                                 '(settings.enabled || confirmed)', 'settings.revision == id.settings'))
         assert '.onChange(of: scenePhase)' not in s
     if source.name == 'CollaborationViews.swift':
         status = s.split('struct RepositoryWorkflowStatus:', 1)[1].split('struct CollaborationListView:', 1)[0]
