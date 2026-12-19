@@ -82,6 +82,54 @@ private func json(_ value: Any) -> Data { try! JSONSerialization.data(withJSONOb
         precondition(sent.first!.utf8.elementsEqual(text.utf8))
         precondition(post.value(forHTTPHeaderField: "Authorization") == "Bearer fixture-key")
 
+        var verifiedRequests: [URLRequest] = []
+        let authenticatedMetadata = json(["full_name": "owner/repo", "visibility": "public", "private": false])
+        func verifyAuthenticated(_ request: URLRequest, _: Int) async throws -> Data {
+            let authorized = try TranslationService.githubVerificationRequest(request, token: "mock-github-credential")
+            precondition(authorized.value(forHTTPHeaderField: "Authorization") == "Bearer mock-github-credential")
+            verifiedRequests.append(authorized)
+            return authorized.url?.path == "/repos/owner/repo" ? authenticatedMetadata : file(text)
+        }
+        mock.requests = []
+        let authenticatedTranslation = try await service.translate(source: readme, repositoryURL: repoURL,
+            configuration: config, segments: [text], verifyGitHub: verifyAuthenticated) { true }
+        precondition(authenticatedTranslation == translated && verifiedRequests.count == 3 && mock.requests.count == 1)
+        precondition(mock.requests.first?.value(forHTTPHeaderField: "Authorization") == "Bearer fixture-key")
+        for url in [endpoint, URL(string: "https://api.github.com:444/repos/owner/repo")!] {
+            do {
+                _ = try TranslationService.githubVerificationRequest(TranslationSource.githubRequest(url), token: "mock-github-credential")
+                fatalError("accepted an unsafe credential destination")
+            } catch TranslationError.unverified {}
+        }
+        func githubStatus(_ code: Int, _ headers: [String: String] = [:]) -> HTTPURLResponse {
+            HTTPURLResponse(url: repoURL, statusCode: code, httpVersion: nil, headerFields: headers)!
+        }
+        precondition(!TranslationService.isGitHubRateLimited(githubStatus(403)))
+        precondition(TranslationService.isGitHubRateLimited(githubStatus(403, ["X-RateLimit-Remaining": "0"])))
+        precondition(TranslationService.isGitHubRateLimited(githubStatus(403, ["Retry-After": "60"])))
+        precondition(TranslationService.isGitHubRateLimited(githubStatus(429)))
+        mock.requests = []
+        do {
+            _ = try await service.translate(source: readme, repositoryURL: repoURL, configuration: config,
+                segments: [text], verifyGitHub: { _, _ in
+                    json(["full_name": "owner/repo", "visibility": "private", "private": true])
+                }) { true }
+            fatalError("authenticated private content passed the public check")
+        } catch TranslationError.unverified {}
+        precondition(mock.requests.isEmpty)
+        var visibilityChecks = 0
+        do {
+            _ = try await service.translate(source: readme, repositoryURL: repoURL, configuration: config,
+                segments: [text], verifyGitHub: { request, _ in
+                    if request.url?.path.hasSuffix("/readme") == true { return file(text) }
+                    visibilityChecks += 1
+                    return visibilityChecks == 1 ? authenticatedMetadata :
+                        json(["full_name": "owner/repo", "visibility": "private", "private": true])
+                }) { true }
+            fatalError("visibility change after body read was ignored")
+        } catch TranslationError.unverified {}
+        precondition(visibilityChecks == 2 && mock.requests.isEmpty)
+
         mock.requests = []
         do { _ = try await translate(draft); fatalError("local draft") } catch TranslationError.unverified {}
         precondition(mock.requests.isEmpty)

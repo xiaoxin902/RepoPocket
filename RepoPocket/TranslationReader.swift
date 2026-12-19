@@ -95,7 +95,9 @@ import SwiftUI
                     guard !segments.isEmpty else { throw TranslationError.invalidDocument }
                     let values = try await TranslationService().translate(source: id.source, repositoryURL: repositoryURL,
                         configuration: configuration, segments: segments, scope: .init(generation: id.generation, settings: id.settings),
-                        confirmedRetry: confirmed, showDiagnostics: true) {
+                        confirmedRetry: confirmed, showDiagnostics: true, verifyGitHub: { request, limit in
+                            try await api.fetchTranslationVerification(request, limit: limit)
+                        }) {
                             attempt == run && api.isCurrentSession && AccountStore.generation == id.generation &&
                                 scenePhase == .active && (settings.enabled || confirmed) && settings.revision == id.settings
                         }
@@ -210,5 +212,18 @@ extension TranslationSource {
         guard let document, let text = document.body else { return nil }
         return Self(repo: repo, location: .release(id: document.id, draft: document.draft,
             published: document.published_at?.isEmpty == false), text: text)
+    }
+}
+
+private extension GitHub {
+    func fetchTranslationVerification(_ request: URLRequest, limit: Int) async throws -> Data {
+        try Task.checkCancellation()
+        guard isCurrentSession else { throw CancellationError() }
+        let token = CredentialStore.read(account: accountID).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !token.isEmpty else { throw TranslationError.githubSignInRequired }
+        let data = try await TranslationService.fetchGitHubVerification(request, limit: limit, token: token)
+        try Task.checkCancellation()
+        guard isCurrentSession else { throw CancellationError() }
+        return data
     }
 }

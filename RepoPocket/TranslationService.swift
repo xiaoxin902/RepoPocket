@@ -97,7 +97,7 @@ struct TranslationSource: Equatable {
 
 enum TranslationError: Error {
     case unverified, invalidResponse, invalidDocument, http(Int), verificationLimit, verificationNetwork, oversized, retryConfirmation
-    case diagnostic(String), blockedRetry(String), responseDetail(String)
+    case githubRateLimit(Int), githubSignInRequired, diagnostic(String), blockedRetry(String), responseDetail(String)
 
     static func message(_ error: Error) -> String {
         if let network = error as? URLError {
@@ -106,7 +106,8 @@ enum TranslationError: Error {
         guard let problem = error as? Self else { return "无法解析翻译结果，请检查模型是否支持 JSON 数组输出。" }
         switch problem {
         case .unverified: return "无法确认仓库公开或正文与公开版本一致，请刷新后重试。"
-        case .verificationLimit: return "GitHub 限制了匿名核验请求，请稍后再试。"
+        case .verificationLimit, .githubRateLimit: return "GitHub 核验请求已达限额，请稍后重试。"
+        case .githubSignInRequired: return "请先登录 GitHub，再翻译公开正文。"
         case .verificationNetwork: return "无法连接 GitHub 核验公开正文，请检查网络。"
         case .invalidDocument: return "没有可翻译的文字，或文档结构过于复杂。"
         case .invalidResponse: return "模型返回的格式或段数不符，或输出被截断。"
@@ -134,10 +135,16 @@ struct TranslationService {
         } else if let network = error as? URLError {
             let hint = stage.hasPrefix("GitHub") ? "无法完成公开核验，请稍后重试。" : TranslationError.message(network)
             reason = "\(hint)（网络代码 \(network.errorCode)）"
+        } else if case TranslationError.githubRateLimit(let status) = error {
+            reason = "HTTP \(status)：\(TranslationError.message(error))"
         } else if case TranslationError.http(let status) = error {
             let hint: String
             if stage.hasPrefix("GitHub") {
-                hint = TranslationError.message(status == 403 || status == 429 ? TranslationError.verificationLimit : .unverified)
+                switch status {
+                case 401: hint = "GitHub 登录已失效，请重新登录。"
+                case 403: hint = "GitHub 拒绝了核验请求，未确认是否限流。请检查账号或网络访问。"
+                default: hint = TranslationError.message(TranslationError.unverified)
+                }
             } else {
                 hint = TranslationError.message(error)
             }
@@ -161,6 +168,17 @@ struct TranslationService {
     private let send: Transport
     init(send: @escaping Transport = TranslationService.fetch) { self.send = send }
 
+    static func githubVerificationRequest(_ request: URLRequest, token: String) throws -> URLRequest {
+        guard let url = request.url, url.scheme == "https", url.host == "api.github.com",
+              url.user == nil, url.password == nil, url.port == nil, url.fragment == nil,
+              url.path.hasPrefix("/repos/"), request.httpMethod == "GET", !token.isEmpty else {
+            throw TranslationError.unverified
+        }
+        var authorized = request
+        authorized.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
+        return authorized
+    }
+
     private static let session: URLSession = {
         let config = URLSessionConfiguration.ephemeral
         config.urlCache = nil; config.httpCookieStorage = nil; config.httpShouldSetCookies = false
@@ -169,9 +187,27 @@ struct TranslationService {
     }()
 
     static func fetch(_ request: URLRequest, limit: Int) async throws -> Data {
+        try await fetchResponse(request, limit: limit, githubVerification: false)
+    }
+
+    static func fetchGitHubVerification(_ request: URLRequest, limit: Int, token: String) async throws -> Data {
+        let authorized = try githubVerificationRequest(request, token: token)
+        return try await fetchResponse(authorized, limit: limit, githubVerification: true)
+    }
+
+    static func isGitHubRateLimited(_ response: HTTPURLResponse) -> Bool {
+        response.statusCode == 429 || (response.statusCode == 403 &&
+            (response.value(forHTTPHeaderField: "X-RateLimit-Remaining") == "0" ||
+             response.value(forHTTPHeaderField: "Retry-After") != nil))
+    }
+
+    private static func fetchResponse(_ request: URLRequest, limit: Int, githubVerification: Bool) async throws -> Data {
         let (bytes, response) = try await session.bytes(for: request)
         guard let http = response as? HTTPURLResponse else { throw TranslationError.responseDetail("未收到有效的 HTTP 响应。") }
-        guard http.statusCode == 200 else { throw TranslationError.http(http.statusCode) }
+        guard http.statusCode == 200 else {
+            if githubVerification && isGitHubRateLimited(http) { throw TranslationError.githubRateLimit(http.statusCode) }
+            throw TranslationError.http(http.statusCode)
+        }
         guard http.url == request.url else { throw TranslationError.responseDetail("响应地址与请求地址不一致。") }
         guard response.expectedContentLength <= Int64(limit) else { throw TranslationError.responseDetail("响应超过大小上限。") }
         var data = Data()
@@ -199,7 +235,7 @@ struct TranslationService {
     }
     @MainActor func translate(source: TranslationSource, repositoryURL: URL, configuration: TranslationConfiguration,
                               segments: [String], scope: Scope? = nil, confirmedRetry: Bool = false,
-                              showDiagnostics: Bool = false, isCurrent: () -> Bool) async throws -> [String] {
+                              showDiagnostics: Bool = false, verifyGitHub: Transport? = nil, isCurrent: () -> Bool) async throws -> [String] {
         func check() throws {
             try Task.checkCancellation()
             guard isCurrent() else { throw CancellationError() }
@@ -234,19 +270,27 @@ struct TranslationService {
             var stage = "GitHub 仓库公开核验"
             let started = ProcessInfo.processInfo.systemUptime
             do {
-                let metadata = try await send(TranslationSource.githubRequest(repositoryURL), 512 * 1024)
+                let verifyTransport = verifyGitHub ?? send
+                let metadata = try await verifyTransport(TranslationSource.githubRequest(repositoryURL), 512 * 1024)
                 try check()
                 guard source.matchesPublicRepository(metadata) else { throw TranslationError.unverified }
                 stage = "GitHub 正文核验"
-                let document = try await send(bodyRequest, 1024 * 1024)
+                let document = try await verifyTransport(bodyRequest, 1024 * 1024)
                 try check()
                 guard source.matchesPublicBody(document) else { throw TranslationError.unverified }
+                if verifyGitHub != nil {
+                    // An authenticated body request may succeed even if visibility changed mid-check.
+                    stage = "GitHub 仓库公开复核"
+                    let latest = try await verifyTransport(TranslationSource.githubRequest(repositoryURL), 512 * 1024)
+                    try check()
+                    guard source.matchesPublicRepository(latest) else { throw TranslationError.unverified }
+                }
             } catch {
                 let detail = Self.report(error, stage: stage, batch: batch, total: total, started: started)
                 try check()
                 if showDiagnostics { throw TranslationError.diagnostic(detail) }
                 switch error {
-                case TranslationError.http(403), TranslationError.http(429): throw TranslationError.verificationLimit
+                case TranslationError.githubRateLimit, TranslationError.http(429): throw TranslationError.verificationLimit
                 case is URLError: throw TranslationError.verificationNetwork
                 default: throw TranslationError.unverified
                 }
