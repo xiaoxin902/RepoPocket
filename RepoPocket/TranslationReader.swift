@@ -11,6 +11,8 @@ import SwiftUI
     @State private var attempt: UUID?
     @State private var manual = TranslationPermit<Identity>()
     @State private var failure = ""
+    @State private var confirming: Identity?
+    @State private var showBlocked = false
 
     private var unavailable: String? {
         guard settings.configuration != nil else { return "请先在设置 → AI 翻译中保存服务地址、模型和密钥。" }
@@ -50,9 +52,17 @@ import SwiftUI
             error: matching && presentation.failed ? failure : nil,
             blocked: current == nil ? unavailable : nil,
             automatic: settings.enabled,
+            confirming: current != nil && confirming == current,
+            showBlocked: showBlocked,
             toggle: { if let current { presentation.toggle(for: current) } },
+            requestConfirmation: {
+                if let current, current == identity { confirming = current }
+                else { showBlocked.toggle() }
+            },
+            cancel: { confirming = nil },
             restart: {
-                guard scenePhase == .active, let current, current == identity else { return }
+                guard let current, confirming == current, current == identity, scenePhase == .active else { return }
+                confirming = nil
                 let request = UUID()
                 manual.issue(for: current, request: request); retry = request
             })
@@ -91,7 +101,7 @@ import SwiftUI
                     presentation.fail(for: id)
                 }
             }
-            .onDisappear { attempt = nil; manual.revoke() }
+            .onDisappear { attempt = nil; manual.revoke(); confirming = nil; showBlocked = false }
     }
 }
 
@@ -102,37 +112,50 @@ struct TranslationReaderDisplay {
     let error: String?
     let blocked: String?
     let automatic: Bool
+    let confirming: Bool
+    let showBlocked: Bool
     let toggle: () -> Void
+    let requestConfirmation: () -> Void
+    let cancel: () -> Void
     let restart: () -> Void
 
-    @MainActor var button: some View { TranslationAction(display: self) }
-}
+    @MainActor @ViewBuilder var button: some View {
+        if canToggle {
+            Button(html == nil ? "显示译文" : "恢复原文", action: toggle)
+                .buttonStyle(.borderless).accessibilityIdentifier("translation-toggle")
+        } else if busy {
+            Text("翻译中…").foregroundStyle(.secondary)
+        } else if !confirming && error == nil {
+            Button(blocked != nil && automatic ? "翻译不可用" : "翻译", action: requestConfirmation)
+                .buttonStyle(.borderless).accessibilityIdentifier("translation-start")
+        }
+    }
 
-private struct TranslationAction: View {
-    let display: TranslationReaderDisplay
-    @State private var prompt = false
-    var body: some View {
-        Group {
-            if display.canToggle {
-                Button(display.html == nil ? "显示译文" : "恢复原文", action: display.toggle)
-                    .accessibilityIdentifier("translation-toggle")
-            } else if display.busy {
-                Text("翻译中…").foregroundStyle(.secondary)
-            } else {
-                Button(display.error != nil ? "翻译失败" : (display.automatic && display.blocked != nil ? "翻译不可用" : "翻译")) {
-                    prompt = true
+    var hasButton: Bool { canToggle || busy || (!confirming && error == nil) }
+    var hasStatus: Bool { error != nil || confirming || (blocked != nil && showBlocked) }
+
+    @MainActor @ViewBuilder var status: some View {
+        if hasStatus {
+            VStack(alignment: .leading, spacing: 8) {
+                if let error {
+                    Text(error).font(.footnote).foregroundStyle(.secondary)
+                        .accessibilityIdentifier("translation-error")
                 }
-                .accessibilityIdentifier("translation-start")
-                .alert("AI 翻译", isPresented: $prompt) {
-                    if display.blocked == nil {
-                        Button(display.error == nil ? "确认翻译" : "重试翻译", action: display.restart)
-                    }
-                    Button("取消", role: .cancel) {}
-                } message: {
-                    Text(display.blocked ?? ((display.error.map { $0 + "\n" } ?? "") + "仅向已配置的 AI 服务发送经核验的公开正文。长文分段请求；如果上一批未收到结果，重发可能再次计费。"))
+                if confirming {
+                    Text("仅向已配置的 AI 服务发送经核验的公开正文。长文分段请求；如果上一批未收到结果，重发可能再次计费。")
+                        .font(.footnote).foregroundStyle(.secondary)
+                    HStack {
+                        Button("取消", action: cancel)
+                        Button(error == nil ? "确认翻译" : "确认重试", action: restart)
+                            .accessibilityIdentifier("translation-confirm")
+                    }.buttonStyle(.borderless)
+                } else if error != nil {
+                    Button("重试翻译", action: requestConfirmation).buttonStyle(.borderless)
+                } else if let blocked {
+                    Text(blocked).font(.footnote).foregroundStyle(.secondary)
                 }
-            }
-        }.buttonStyle(.borderless)
+            }.frame(maxWidth: .infinity, alignment: .leading)
+        }
     }
 }
 

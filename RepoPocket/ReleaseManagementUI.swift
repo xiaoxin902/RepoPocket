@@ -270,7 +270,8 @@ struct ReleaseDetailView: View {
                                     Text("发布说明").foregroundStyle(Color.primary)
                                 }.tint(.secondary)
                             }
-                            SoftGroupRow("translation") { translation.button }
+                            if translation.hasButton { SoftGroupRow("translation") { translation.button } }
+                            if translation.hasStatus { SoftGroupRow("translation-status") { translation.status } }
                             SoftGroupRow("assets-heading") { Text("附件").font(.subheadline).foregroundStyle(.secondary) }
                             for asset in state.assets {
                                 SoftGroupRow("asset-\(asset.id)") {

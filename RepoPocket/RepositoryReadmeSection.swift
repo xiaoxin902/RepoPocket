@@ -48,6 +48,7 @@ struct RepositoryReadmeSection: View {
                         ]).frame(width: 44, height: 44)
                     }.listRowInsets(EdgeInsets(top: 0, leading: 20, bottom: 0, trailing: 12))
                 }
+                if translation.hasStatus { SoftGroupRow("translation-status") { translation.status } }
                 if let document {
                     SoftGroupRow("body") {
                         let baseURL = CommunityRules.readingBase(repo, branch: resolved, file: document.entry.path, raw: false)

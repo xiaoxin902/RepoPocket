@@ -35,6 +35,15 @@ class TranslationTests(unittest.TestCase):
         self.assertNotIn('if translation.canToggle || translation.failed', (APP / 'ReleaseManagementUI.swift').read_text())
         self.assertIn('测试连接', (APP / 'TranslationSettings.swift').read_text())
 
+    def test_reader_errors_and_confirmation_do_not_depend_on_alert(self):
+        reader = (APP / 'TranslationReader.swift').read_text()
+        self.assertIn('Text(error)', reader)
+        self.assertIn('confirming == current', reader)
+        self.assertIn('guard let current, confirming == current', reader)
+        self.assertNotIn('.alert("AI 翻译"', reader)
+        for name in ('RepositoryReadmeSection.swift', 'ReadingViews.swift', 'ReleaseManagementUI.swift'):
+            self.assertIn('translation.status', (APP / name).read_text(), name)
+
     def test_opt_in_and_scoped_reader(self):
         settings = (APP / 'TranslationSettings.swift').read_text()
         for marker in ('SecureField', 'SecItemAdd', 'SecItemDelete', 'WhenUnlockedThisDeviceOnly',

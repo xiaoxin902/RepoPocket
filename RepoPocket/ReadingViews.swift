@@ -119,6 +119,7 @@ struct RepositoryReadmeView: View {
     }
     private func readerBody(_ translation: TranslationReaderDisplay) -> some View {
         VStack(alignment: .leading, spacing: 12) {
+            translation.status
             if let document {
                 if document.source != nil { Toggle("查看原文", isOn: $raw).disabled(translation.html != nil) }
                 TranslatedMarkdownBody(html: translation.html, baseURL: webBase, api: api, scrolling: true) {
